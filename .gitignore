@@ -1,0 +1,27 @@
+# 本机配置与凭证，不入库
+.env.local
+.env
+config.json
+data/
+token.txt
+
+# 本机环境标识与客户端配置（含本机绝对路径）
+.wsid
+mcp.json
+
+# 构建产物与依赖
+node_modules/
+bin/
+*.tgz
+
+# 临时与测试产物
+.tmp/
+
+# NarraFork 会话附件（工具运行残留，非源码）
+.narrafork/
+
+# 编辑器/系统
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
