@@ -184,9 +184,11 @@ cloudflared tunnel --url http://127.0.0.1:8787
 
 ### 为什么必须配密钥
 
-这个服务背后挂着 `nf_terminal`（执行终端命令）和 `nf_git`。无鉴权暴露到公网，等于把你的 shell 交出去。
+这个服务能通过 NarraFork 触发代码执行（`nf_git` 的写操作、会话本身的工具调用）。无鉴权暴露到公网，等于把你的机器交出去。
 
 因此**没有密钥时服务拒绝启动**，密钥短于 16 字符同样拒绝。这不是可关闭的保护。
+
+> 注：`nf_terminal`（终端命令入口）已从工具集移除，不对外开放。
 
 ### 远程模式的三个自动行为
 
@@ -207,7 +209,7 @@ cloudflared tunnel --url http://127.0.0.1:8787
 
 ```bash
 narrafork-mcp serve --http --api-key <密钥> \
-  --disable-tools nf_terminal --disable-tools nf_git
+  --disable-tools nf_git
 ```
 
 配合 `allowWrite=false`（默认值），远程方就只能读。

@@ -611,25 +611,6 @@ export const TOOL_DEFS: ToolDef[] = [
 		),
 	},
 
-	/* 终端 */
-	{
-		name: "nf_terminal",
-		description:
-			"会话的终端（/api/terminals）。action=list 列 / tree 树 / create 建 / get 详情 / processes 进程 / rename 改名 / delete 删。",
-		inputSchema: S(
-			{
-				action: { type: "string", description: "list|tree|create|get|processes|rename|delete" },
-				id: { type: "string", description: "终端 id（get/processes/rename/delete 用）" },
-				narratorId: { type: "string", description: "create 时绑定到哪个会话（在其工作目录里执行）" },
-				name: { type: "string", description: "create/rename 的名字" },
-				cols: { type: "number" },
-				rows: { type: "number" },
-				deviceId: { type: "string" },
-				body: { type: "object", description: "rename 的请求体" },
-			},
-			["action"],
-		),
-	},
 
 	/* 上下文与工作目录 */
 	{
@@ -1760,49 +1741,6 @@ export async function callTool(name: string, args: Args, ctx: ToolCtx): Promise<
 					write: true,
 				});
 				return ok({ updated: true, result: res });
-			}
-
-			case "nf_terminal": {
-				const action = str(args, "action");
-				const base = "/api/terminals";
-				const tid = optStr(args, "id");
-				switch (action) {
-					case "list":
-						return ok(await call(cfg, { path: base }));
-					case "tree":
-						return ok(await call(cfg, { path: `${base}/tree` }));
-					case "create": {
-						const body: Record<string, unknown> = {};
-						for (const k of ["narratorId", "name", "deviceId"]) {
-							const v = optStr(args, k);
-							if (v) body[k] = v;
-						}
-						if (args.cols !== undefined) body.cols = num(args, "cols");
-						if (args.rows !== undefined) body.rows = num(args, "rows");
-						return ok(await call(cfg, { method: "POST", path: base, body, write: true }));
-					}
-					case "get":
-						if (!tid) return fail("get 需要 id");
-						return ok(await call(cfg, { path: `${base}/${tid}` }));
-					case "processes":
-						if (!tid) return fail("processes 需要 id");
-						return ok(await call(cfg, { path: `${base}/${tid}/processes` }));
-					case "rename":
-						if (!tid) return fail("rename 需要 id");
-						return ok(
-							await call(cfg, {
-								method: "PATCH",
-								path: `${base}/${tid}`,
-								body: (args.body as Record<string, unknown>) ?? { name: str(args, "name") },
-								write: true,
-							}),
-						);
-					case "delete":
-						if (!tid) return fail("delete 需要 id");
-						return ok(await call(cfg, { method: "DELETE", path: `${base}/${tid}`, write: true }));
-					default:
-						return fail("action 只能是 list|tree|create|get|processes|rename|delete");
-				}
 			}
 
 			case "nf_context": {

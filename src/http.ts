@@ -12,7 +12,8 @@ import { createMcpServer, enabledToolCount } from "./mcp.ts";
  * stdio 模式保留给本地客户端（Claude Code / Cursor / Codex / VS Code）。
  *
  * 安全边界（重要）：
- * 本服务背后挂着 nf_terminal / nf_git，一旦露出公网就等于交出宿主机 shell。
+ * 本服务能通过 NarraFork 触发代码执行（nf_git 写操作、会话自身的工具调用），
+ * 一旦露出公网就等于交出宿主机器。
  * 因此这里强制要求 Bearer 令牌，没有"无鉴权"模式可选。
  */
 

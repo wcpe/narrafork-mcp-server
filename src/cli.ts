@@ -234,8 +234,8 @@ HTTP 模式参数：
   --json-response      用 JSON 替代 SSE 返回
 
 关于访问密钥（重要）：
-  没有密钥时服务拒绝启动。这个服务背后挂着 nf_terminal（执行终端命令）
-  和 nf_git，无鉴权暴露到公网等于把宿主机 shell 交出去。
+  没有密钥时服务拒绝启动。这个服务能通过 NarraFork 触发代码执行
+  （nf_git 的写操作、会话自身的工具调用），无鉴权暴露到公网等于把机器交出去。
   密钥也可以用环境变量 NARRAFORK_HTTP_API_KEY 提供（逗号分隔多个）。
   短于 16 字符同样拒绝。
 
@@ -912,9 +912,9 @@ function multiFlag(name: string): string[] {
 /**
  * HTTP 模式启动。
  *
- * 与 stdio 的关键差异：这里必须显式校验访问密钥——本服务背后挂着
- * nf_terminal / nf_git，裸奔到公网等于交出宿主机 shell，所以没有
- * "无鉴权直接启动"这个选项。
+ * 与 stdio 的关键差异：这里必须显式校验访问密钥——本服务能经 NarraFork
+ * 触发代码执行（nf_git 写操作、会话自身的工具调用），裸奔到公网等于交出
+ * 宿主机器，所以没有"无鉴权直接启动"这个选项。
  */
 async function doServeHttp(): Promise<number> {
 	// 延迟导入：stdio 用户不需要加载 http 相关代码
@@ -946,8 +946,8 @@ async function doServeHttp(): Promise<number> {
 	if (apiKeys.length === 0) {
 		console.error("拒绝启动：HTTP 模式必须设置访问密钥。");
 		console.error("");
-		console.error("这个服务背后挂着 nf_terminal（执行终端命令）和 nf_git，");
-		console.error("无鉴权暴露到公网等于把宿主机 shell 交出去。");
+		console.error("这个服务能通过 NarraFork 触发代码执行（nf_git 写操作、");
+		console.error("会话自身的工具调用），无鉴权暴露到公网等于把机器交出去。");
 		console.error("");
 		console.error("两种设置方式：");
 		console.error("  narrafork-mcp serve --http --api-key <长随机串>");

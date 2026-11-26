@@ -119,7 +119,7 @@ narrafork-mcp serve --http          # Streamable HTTP，给云上客户端
 narrafork-mcp serve --http --port 8787 --api-key <长随机串>
 ```
 
-**必须提供访问密钥**，否则拒绝启动。原因很直接：这个服务背后挂着 `nf_terminal`（执行终端命令）和 `nf_git`，无鉴权暴露到公网等于把宿主机 shell 交出去。密钥短于 16 字符同样拒绝。
+**必须提供访问密钥**，否则拒绝启动。原因很直接：这个服务能通过 NarraFork 触发代码执行（`nf_git` 的写操作、会话本身的工具调用），无鉴权暴露到公网等于把宿主机交出去。密钥短于 16 字符同样拒绝。
 
 密钥两种来源（命令行优先）：
 
@@ -202,7 +202,7 @@ cloudflared tunnel --url http://127.0.0.1:8787
 
 - 访问密钥用长随机串，不要用可猜的字符串
 - 不需要的写能力就不开 `allowWrite`
-- 用 `--disable-tools` 把 `nf_terminal` / `nf_git` 直接摘掉
+- 用 `--disable-tools` 把不需要的工具直接摘掉（例如 `nf_git`）
 - 隧道侧再加一层访问控制
 
 ## 不要做的事

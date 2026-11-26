@@ -151,7 +151,12 @@ describe("只读工具的路径构造", () => {
 			args: { id: "n1", questionId: "q1" },
 			path: "/api/narrators/n1/questions/q1",
 		},
-		{ tool: "nf_terminal", args: { action: "list" }, path: "/api/terminals" },
+		{ tool: "nf_notifications", args: { action: "unread-count" }, path: "/api/notifications/unread-count" },
+		{ tool: "nf_prompts", args: { action: "list" }, path: "/api/prompt-library" },
+		{ tool: "nf_usage", args: { action: "balances" }, path: "/api/provider-balances" },
+		{ tool: "nf_settings", args: { action: "runtime" }, path: "/api/settings/runtime" },
+		{ tool: "nf_knowledge", args: { action: "tags" }, path: "/api/knowledge/tags" },
+		{ tool: "nf_schedule", args: { action: "list-tasks" }, path: "/api/scheduled-tasks" },
 	];
 
 	for (const c of cases) {

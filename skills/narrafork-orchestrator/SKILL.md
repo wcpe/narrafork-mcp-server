@@ -49,7 +49,7 @@ description: 把 NarraFork 当执行层，用 nf_* 工具派活、并行调度�
 `nf_git`（status/diff/log/branches/commit/stash/checkout/fetch/push/reset/stage/unstage/discard/commits）
 `nf_browser`（浏览器会话 list/screenshot/interact/ttl/close）
 `nf_outline`（大纲 spaces/pages/tree/search/blocks/backlinks/history）
-`nf_terminal`（终端）· `nf_context`（上下文构成 / 工作目录 / 设备 / 目录浏览）
+`nf_context`（上下文构成 / 工作目录 / 设备 / 目录浏览）
 
 **工作区与侧边栏**
 `nf_workspaces` / `nf_workspace_get` / `nf_workspace_create` / `nf_workspace_rename` / `nf_workspace_delete`
@@ -208,7 +208,7 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 | 它会话里说了什么 | `nf_search` 或 `nf_watch` |
 | 某次工具调用详情 | `nf_tool_call` |
 | git 提交是否真存在 | `nf_git`（status / log / diff） |
-| 运行输出 | `nf_terminal`，或让它把日志写文件后 `nf_search` 找 |
+| 运行输出 | 让它把日志写文件后 `nf_fs` 读回来，或 `nf_search` 找 |
 
 核对这些：
 
@@ -283,7 +283,7 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 快照    nf_collect({dispatchId})                      → 立即返回
 单条发  nf_send({id, message, queueMode?})
 答题    nf_questions → nf_answer                      → 答完自己继续
-要产出  nf_search / nf_watch / nf_git / nf_terminal
+要产出  nf_search / nf_watch / nf_git / nf_fs
 纠偏    nf_send({..., queueMode:"tool"|"turn"|"interrupt"})
 打断    nf_stop({id})
 ```
