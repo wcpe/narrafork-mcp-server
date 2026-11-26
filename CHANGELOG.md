@@ -14,6 +14,26 @@
 
 ### 新增
 
+- **并行编排工具 `nf_dispatch` / `nf_collect`**：外部客户端调 NarraFork 时有两种形态——能并发的，和一次只能推进一件事且没有子代理的。后者若在自己的回合里「发一条→等→查→再发」，就是拿最弱的串行去跑 NarraFork 最强的并行，属资源错配
+  - `nf_dispatch` 一次把多条任务并行派给多个会话，立即返回 `dispatchId`。每项可给 `id` 复用已有会话，或给 `title` 自动新建
+  - 任务级 `model` / `permissionMode` / `deviceId` 可覆盖批次默认值
+  - 整批派发前先校验完，避免「派了一半才发现格式错」；单项失败记录在该项上，不拖垮其余任务
+  - `nf_collect` 汇总一次 dispatch 各会话的进度，默认只取快照不阻塞；给 `waitSeconds` 才在时限内轮询
+  - 编排状态只存进程内存并带 6 小时 TTL：dispatch 是「这一次编排」的临时账本，会话本身在 NarraFork 里持久化，需要追溯用 `nf_list`
+- **`narrafork-orchestrator` skill 扩充为通用调度指南**
+  - 按客户端形态分流：能否并发决定用 `nf_dispatch` 还是 `nf_send`
+  - 并行派活与收货的标准流程
+  - 验收靠证据：`nf_collect` 只给状态，产出要用 `nf_search` / `nf_git` 拿
+  - 模型分工：只拆活和验收，编码交给 NarraFork 的模型
+  - 远端部署的连接排障顺序与常见错误对照
+- **只读环境与资源工具**：派活前先确认环境，避免「模型没配好就派活」
+  - `nf_settings`：读配置与运行时（overview / runtime / context-thresholds / search-protocols / providers）。用它在派活前确认这台 NarraFork 有哪些模型可用
+  - `nf_fs`：只读浏览 NarraFork 所在机器的文件系统（browse / preview / download-ticket），不能写、删、改名
+  - `nf_search_all`：跨全部会话与内容的全局搜索，可按范围、时间、项目过滤。与只搜单个会话历史的 `nf_search` 区分
+  - `nf_notifications`：读通知中心（list / unread-count），不提供已读标记或删除
+  - `nf_prompts`：读提示词库（list / get），不提供创建或修改
+  - `nf_usage`：读用量与花费统计（stats / timeseries / breakdown / providers / user-totals / credential-totals / balances），用于判断还能跑多少活
+  - 全部带 `readOnlyHint` 标记，且 `nf_usage` 需要管理员权限，普通账号会得到 `FORBIDDEN`
 - **Streamable HTTP 模式**：`serve --http` 让 ChatGPT / Devin 等云上 web 客户端也能接入
   - 云上应用拿不到本机 `127.0.0.1`，也无法 fork 子进程，只能连公网 HTTPS 端点
   - 强制 Bearer 鉴权，无密钥拒绝启动；密钥短于 16 字符同样拒绝

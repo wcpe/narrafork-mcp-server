@@ -59,7 +59,33 @@ description: 把 NarraFork 当执行层，用 nf_* 工具派活、并行调度�
 `nf_ping`（探活，第一次先用它）· `nf_whoami` · `nf_login` · `nf_mfa_verify`
 `nf_projects` · `nf_devices` · `nf_models` · `nf_reasoning_effort`
 
+**环境与资源（全部只读，按模块聚合）**
+`nf_settings`（配置与可用模型：overview / runtime / context-thresholds / search-protocols / providers）
+`nf_fs`（浏览远端文件系统：browse / preview / download-ticket，不能写删除改名）
+`nf_search_all`（全局搜索，跨会话与内容；区别于只在单会话内搜的 `nf_search`）
+`nf_notifications`（通知：list / unread-count）
+`nf_prompts`（提示词库：list / get）
+`nf_usage`（用量与花费：stats / timeseries / breakdown / providers / user-totals / credential-totals / balances）
+`nf_knowledge`（知识库查询：list-collections / list-entries / get-entry / search / revisions / graph / tags / inbox-count）
+`nf_schedule`（定时任务与例程：list-tasks / get-task / toggle-task / run-task / list-routines / toggle-routine / get-global-prompt）
+
 > 走 HTTP 远程模式时 `nf_login` / `nf_mfa_verify` 会被禁用——远程客户端不该能覆盖服务端令牌，看不到这两个工具是正常的。
+
+### 派活前先看清环境
+
+不要凭空假设模型可用。开工前用这几个确认：
+
+```text
+nf_settings({action:"providers"})   → 这台 NarraFork 有哪些模型可用
+nf_usage({action:"stats"})          → 还能跑多少
+nf_fs({action:"browse", path:"/"})  → 项目在哪
+```
+
+**注意 `nf_fs` 只读。** 需要写文件时，让 NarraFork 的会话用它的工具做，不要试图绕过——
+这个工具刻意不提供 write/delete/rename，因为那等于把整台服务器的写权限交给外部 AI。
+
+**结构化解析（StructView 之类）无法通过 MCP 调用**：那是 NarraFork 内部的 agent 工具，
+没有对外 REST 端点。想用结构化方式看代码，就派给 NarraFork 会话，让它用自己的工具做。
 
 ## 并行派活：一次派完，不要循环
 
@@ -234,7 +260,7 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 
 1. **`/healthz` 通不通** → 不通是隧道或进程的问题，与客户端无关
 2. **带 Bearer 请求 `/mcp` 返回什么** → 401 是密钥错，404 是路径错（端点要带 `/mcp` 后缀）
-3. **`tools/list` 能列出多少工具** → 少于 52 说明版本旧或工具被禁用
+3. **`tools/list` 能列出多少工具** → 少于 60 说明版本旧或工具被禁用
 4. **`nf_ping` 通过没** → 失败看错误码：`UNAUTHORIZED` 是 NarraFork 令牌过期，`NETWORK` 是 baseUrl 错
 5. **最后才查客户端侧配置**
 

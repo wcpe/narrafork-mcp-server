@@ -33,7 +33,7 @@ NarraFork 是一个本地运行的 AI 会话服务（Bun + Hono + SQLite）。�
 │                     ▼                        │
 │              mcp.ts（建 McpServer，多实例）    │
 │                     │                        │
-│                tools.ts（50 个工具）           │
+│                tools.ts（全部 nf_* 工具）        │
 │                     │                        │
 │              api.ts │ ws.ts                  │
 │            （HTTP） │ （WS）                  │
@@ -58,18 +58,18 @@ NarraFork 是一个本地运行的 AI 会话服务（Bun + Hono + SQLite）。�
 
 ```text
 src/
-├── cli.ts       ~1000 行 命令行入口：登录、状态、安装、子命令帮助、serve 分发
-├── server.ts     ~50 行  stdio 模式入口（薄壳，只接 transport）
-├── http.ts      ~290 行  Streamable HTTP 模式：鉴权、会话、CORS、健康检查
-├── mcp.ts       ~120 行  McpServer 工厂：注册工具、生成 instructions
-├── tools.ts    1862 行  50 个工具的定义与实现
+├── cli.ts      1147 行  命令行入口：登录、状态、安装、子命令帮助、serve 分发
+├── server.ts     43 行  stdio 模式入口（薄壳，只接 transport）
+├── http.ts      312 行  Streamable HTTP 模式：鉴权、会话、CORS、健康检查
+├── mcp.ts       132 行  McpServer 工厂：注册工具、生成 instructions
+├── tools.ts    ~2000 行  全部 nf_* 工具的定义与实现（持续扩充）
 ├── api.ts       108 行  统一 HTTP 出口（鉴权 / 写开关 / 错误归一）
-├── ws.ts        217 行  WebSocket 订阅与事件收集
-├── auth.ts      155 行  登录与两步验证
-├── config.ts    541 行  配置加载、迁移、令牌寿命
+├── ws.ts        216 行  WebSocket 订阅与事件收集
+├── auth.ts      161 行  登录与两步验证
+├── config.ts    578 行  配置加载、迁移、令牌寿命
 ├── tty.ts       103 行  终端交互（隐藏密码输入）
-├── smoke.ts     147 行  冒烟测试（29 项断言，不需要网络）
-└── smoke-http.ts 240 行 HTTP 模式冒烟测试（28 项断言，自带服务）
+├── smoke.ts     157 行  冒烟测试（不需要网络）
+└── smoke-http.ts 278 行 HTTP 模式冒烟测试（28 项断言，自带服务）
 
 scripts/build.mjs        esbuild 打包，注入两个 skill 正文
 skills/narrafork-orchestrator/SKILL.md   编排指导（怎么用 nf_* 干活）
@@ -199,7 +199,7 @@ inputSchema: S(
 )
 ```
 
-这样 50 个工具的参数声明保持紧凑，同时满足 SDK 对 Zod 的要求。支持的关键字刻意只有 `type` / `items` / `description` / `default`——出现其他关键字会抛错而不是静默忽略，避免「模型看得到字段、调用时被丢掉」这类难查的不一致。
+这样全部工具的参数声明保持紧凑，同时满足 SDK 对 Zod 的要求。支持的关键字刻意只有 `type` / `items` / `description` / `default`——出现其他关键字会抛错而不是静默忽略，避免「模型看得到字段、调用时被丢掉」这类难查的不一致。
 
 ### 曾经的取舍
 
@@ -286,7 +286,7 @@ NarraFork 另有一套正式对外接口：**OAuth 2.0 + External API v1**（`/a
 | 鉴权 | 会话令牌 | OAuth access token |
 | 路径稳定性 | 内部接口，无版本承诺 | 版本化 `/v1` |
 | 权限粒度 | 全局布尔开关 | scope + 项目白名单 + grant 隔离 |
-| 覆盖面 | 50 个工具 | 12 个端点 |
+| 覆盖面 | 全部 nf_* 工具 | 12 个端点 |
 
 **为什么现在这样：** External API v1 尚未覆盖编排所需的关键能力（如 `set_model`、`fork`、`subagents`、`questions`、`status`、`wait`），且明确拒绝会话令牌。因此本包使用内部接口。
 
