@@ -59,6 +59,7 @@ const VERSION = "0.2.0";
  */
 declare const __BUNDLED_SKILL_ORCHESTRATOR__: string | undefined;
 declare const __BUNDLED_SKILL_CLI__: string | undefined;
+declare const __BUNDLED_SKILL_DISCOVER__: string | undefined;
 
 function bundledSkill(name: string): string | null {
 	const table: Record<string, string | undefined> = {
@@ -66,6 +67,8 @@ function bundledSkill(name: string): string | null {
 			typeof __BUNDLED_SKILL_ORCHESTRATOR__ === "string" ? __BUNDLED_SKILL_ORCHESTRATOR__ : undefined,
 		"narrafork-mcp-cli":
 			typeof __BUNDLED_SKILL_CLI__ === "string" ? __BUNDLED_SKILL_CLI__ : undefined,
+		"narrafork-discover":
+			typeof __BUNDLED_SKILL_DISCOVER__ === "string" ? __BUNDLED_SKILL_DISCOVER__ : undefined,
 	};
 	const v = table[name];
 	return typeof v === "string" && v.length > 0 ? v : null;
@@ -867,7 +870,7 @@ const CLIENT_SPECS: Record<string, ClientSpec> = {
  *   narrafork-mcp-cli      部署、配置、排障（装到管这台机器的 agent）
  * 只装前者时，agent 会用工具但不知道 HTTP 模式怎么开、令牌为什么过期。
  */
-const SKILL_NAMES = ["narrafork-orchestrator", "narrafork-mcp-cli"] as const;
+const SKILL_NAMES = ["narrafork-orchestrator", "narrafork-mcp-cli", "narrafork-discover"] as const;
 
 /** 从包目录读某个 bundled skill 内容（构建时已 inline 进单文件） */
 function readSkillSource(name: string): string | null {

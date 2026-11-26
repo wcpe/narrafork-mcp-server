@@ -3,6 +3,7 @@ import { call } from "../api.ts";
 import { login, mfaVerify } from "../auth.ts";
 import type { Config } from "../config.ts";
 import { globFiles, grepFiles } from "../filesearch.ts";
+import { buildHelp } from "../help.ts";
 import { collectSystemInfo } from "../sysinfo.ts";
 import {
 	arr,
@@ -167,6 +168,22 @@ async function runFsWrite(
 /** env 模块的 15 个工具 */
 
 export const defs: ToolDef[] = [
+	{
+		name: "nf_help",
+		description:
+			"能力地图。不传参：一次看清全部工具分组 + 常见意图该用什么。" +
+			'topic 传工具名（如 "nf_fs"）：返回它的完整参数 schema。' +
+			'topic 传分组名（如 "派活与编排"）：只列那组。' +
+			"topic 传任意关键词：模糊匹配相关工具。" +
+			"不知道该用哪个工具时先调它，比逐个试探省时间。",
+		inputSchema: S({
+			topic: {
+				type: "string",
+				description: "可选。工具名 / 分组名 / 关键词；省略则给全景与常见意图",
+			},
+		}),
+		annotations: { readOnlyHint: true },
+	},
 	{
 		name: "nf_login",
 		description:
@@ -392,6 +409,9 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 	// 各分支沿用了拆分前的写法，直接引用 cfg；这里解构一次，避免逐个改调用点
 	const { cfg } = ctx;
 	switch (name) {
+		case "nf_help": {
+			return ok(buildHelp(optStr(args, "topic")));
+		}
 		case "nf_login": {
 			// 账号密码只用于交互式登录这一条路径，用完即弃，不写盘。
 			const username = optStr(args, "username") ?? "";

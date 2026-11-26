@@ -1,120 +1,108 @@
 import { call } from "../api.ts";
 import { fail, ok, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
 
-/** workspace 模块的 12 个工具 */
+/**
+ * workspace 模块：2 个 action 式工具。
+ *
+ * 合并前这里是 12 个独立工具（nf_workspaces / nf_workspace_get / ... / nf_move_to_folder），
+ * 序列化后占掉相当一部分工具目录预算。合并成 nf_workspace 与 nf_folder 两个，
+ * 风格与 nf_fs / nf_git / nf_knowledge 一致：一个工具，action 决定做什么。
+ *
+ * 调用方本来就把它当一组操作来理解（"管理工作区"、"管理文件夹"），
+ * 拆成 12 个工具只是把分组信息推给了工具名，反而更难看全。
+ */
 
 export const defs: ToolDef[] = [
 	{
-		name: "nf_workspaces",
+		name: "nf_workspace",
 		description:
-			"列出工作区及其面板（会话）。工作区是聚合多个会话的容器，用来把一堆会话分组管理，避免列表太乱。",
-		inputSchema: S({ detail: { type: "boolean", description: "true=带每个工作区的面板明细" } }),
-		annotations: { readOnlyHint: true },
+			"工作区管理。工作区是聚合多个会话的容器，用来把一堆会话分组管理。" +
+			"action=list 列出（带 detail 则含面板明细）| get 取单个详情 | create 新建 | " +
+			"rename 改标题 | delete 删除（只删容器不删会话）| add 把会话加进去 | remove 移出会话。",
+		inputSchema: S({
+			action: {
+				type: "string",
+				description: "list（默认）| get | create | rename | delete | add | remove",
+			},
+			id: { type: "string", description: "get/rename/delete 用：工作区 id" },
+			title: { type: "string", description: "create/rename 用" },
+			tree: {
+				type: "string",
+				description: "create 时可给 Dockview 布局 JSON 字符串；省略=最小空布局",
+			},
+			detail: { type: "boolean", description: "list 时是否带每个工作区的面板明细" },
+			workspaceId: { type: "string", description: "add/remove 用" },
+			narratorId: { type: "string", description: "add 用：要加进去的会话" },
+			panelId: { type: "string", description: "remove 用：面板 id" },
+		}),
 	},
 	{
-		name: "nf_workspace_get",
-		description: "取单个工作区详情与面板列表。",
-		inputSchema: S({ id: { type: "string" } }, ["id"]),
-		annotations: { readOnlyHint: true },
-	},
-	{
-		name: "nf_workspace_create",
+		name: "nf_folder",
 		description:
-			"新建工作区。tree 是 Dockview 布局的 JSON 字符串；不传则用最小空布局。建好后用 nf_workspace_add 把会话加进去。",
-		inputSchema: S(
-			{
-				title: { type: "string" },
-				tree: { type: "string", description: "布局 JSON 字符串；省略=最小空布局" },
-			},
-			["title"],
-		),
-	},
-	{
-		name: "nf_workspace_rename",
-		description: "改工作区标题。",
-		inputSchema: S({ id: { type: "string" }, title: { type: "string" } }, ["id", "title"]),
-	},
-	{
-		name: "nf_workspace_delete",
-		description: "删除工作区（只删容器，不删里面对话）。",
-		inputSchema: S({ id: { type: "string" } }, ["id"]),
-	},
-	{
-		name: "nf_workspace_add",
-		description: "把会话加进工作区。一次一个 narratorId；重复添加是幂等的（已存在不会报错）。",
-		inputSchema: S(
-			{
-				workspaceId: { type: "string" },
-				narratorId: { type: "string" },
-			},
-			["workspaceId", "narratorId"],
-		),
-	},
-	{
-		name: "nf_workspace_remove",
-		description: "把会话从工作区移出（不删会话）。",
-		inputSchema: S({ workspaceId: { type: "string" }, panelId: { type: "string" } }, [
-			"workspaceId",
-			"panelId",
-		]),
-	},
-	{
-		name: "nf_folders",
-		description:
-			"列出侧边栏文件夹及其成员。文件夹是服务端持久化的（user_recent_tabs 里 type=folder 的行），不是前端本地状态。",
-		inputSchema: S({}),
-		annotations: { readOnlyHint: true },
-	},
-	{
-		name: "nf_folder_create",
-		description:
-			"新建文件夹。必须给两个不同的 tab key（格式 type:id，例如 narrator:abc）：sourceKey 是被拖进去的会话，targetKey 是它落到的位置。文件夹会占 targetKey 的位置。",
-		inputSchema: S(
-			{
-				sourceKey: { type: "string", description: "被拖入的 tab key，如 narrator:<会话id>" },
-				targetKey: { type: "string", description: "作为落点的 tab key，必须与 sourceKey 不同" },
-				title: { type: "string", description: "文件夹名" },
-			},
-			["sourceKey", "targetKey", "title"],
-		),
-	},
-	{
-		name: "nf_folder_update",
-		description: "改文件夹的名字 / 图标 / 颜色 / 折叠时显示成员数。",
-		inputSchema: S(
-			{
-				id: { type: "string", description: "文件夹 id" },
-				title: { type: "string" },
-				icon: { type: "string", description: "图标键；传 null 清除" },
-				color: { type: "string", description: "颜色键；传 null 清除" },
-				previewCount: { type: "number", description: "折叠时显示几个成员；null=默认" },
-			},
-			["id"],
-		),
-	},
-	{
-		name: "nf_folder_dissolve",
-		description: "解散文件夹，成员留在原位置（不删会话）。",
-		inputSchema: S({ id: { type: "string" } }, ["id"]),
-	},
-	{
-		name: "nf_move_to_folder",
-		description:
-			"把会话移进/移出文件夹。folderId 传文件夹 id=加入；传 'null' 字符串=移出到顶层；省略=不改归属只调顺序。",
-		inputSchema: S(
-			{
-				narratorId: { type: "string" },
-				folderId: { type: "string", description: "文件夹 id；'null' 表示移出" },
-				position: { type: "string", description: "top=置顶" },
-			},
-			["narratorId"],
-		),
+			"侧边栏文件夹管理。文件夹是服务端持久化的（user_recent_tabs 里 type=folder 的行），不是前端本地状态。" +
+			"action=list 列出 | create 新建 | update 改名字/图标/颜色 | dissolve 解散（成员留在原位）| " +
+			"move 把会话移进/移出文件夹。",
+		inputSchema: S({
+			action: { type: "string", description: "list（默认）| create | update | dissolve | move" },
+			id: { type: "string", description: "update/dissolve 用：文件夹 id" },
+			title: { type: "string", description: "create/update 用：文件夹名" },
+			icon: { type: "string", description: "update 用：图标键；传 null 清除" },
+			color: { type: "string", description: "update 用：颜色键；传 null 清除" },
+			previewCount: { type: "number", description: "update 用：折叠时显示几个成员；null=默认" },
+			sourceKey: { type: "string", description: "create 用：被拖入的 tab key，如 narrator:<会话id>" },
+			targetKey: { type: "string", description: "create 用：作为落点的 tab key，须与 sourceKey 不同" },
+			narratorId: { type: "string", description: "move 用：要移动的会话" },
+			folderId: { type: "string", description: "move 用：文件夹 id；传 'null' 表示移出到顶层" },
+			position: { type: "string", description: "move 用：top=置顶" },
+		}),
 	},
 ];
+
+/**
+ * action → 旧工具名。
+ *
+ * handle 里保留原本按工具名分派的写法不动——那些分支的路径构造是逐个调过的，
+ * 重写一遍只会引入新 bug。这里在入口把 action 翻译成旧名字再走原逻辑。
+ */
+const WORKSPACE_ACTIONS: Record<string, string> = {
+	list: "nf_workspaces",
+	get: "nf_workspace_get",
+	create: "nf_workspace_create",
+	rename: "nf_workspace_rename",
+	delete: "nf_workspace_delete",
+	add: "nf_workspace_add",
+	remove: "nf_workspace_remove",
+};
+
+const FOLDER_ACTIONS: Record<string, string> = {
+	list: "nf_folders",
+	create: "nf_folder_create",
+	update: "nf_folder_update",
+	dissolve: "nf_folder_dissolve",
+	move: "nf_move_to_folder",
+};
 
 export const handle: ToolHandler = async (name, args, ctx) => {
 	// 各分支沿用了拆分前的写法，直接引用 cfg；这里解构一次，避免逐个改调用点
 	const { cfg } = ctx;
+
+	/*
+	 * 合并入口：nf_workspace / nf_folder 按 action 翻译成旧工具名。
+	 *
+	 * 旧名字仍然接受，是为了让按旧文档写死的调用方（以及仍在用旧 skill 的
+	 * 客户端）不至于立刻失效——它们拿到的是明确的弃用提示，而不是"未知工具"。
+	 */
+	if (name === "nf_workspace" || name === "nf_folder") {
+		const isWs = name === "nf_workspace";
+		const action = optStr(args, "action") ?? "list";
+		const table = isWs ? WORKSPACE_ACTIONS : FOLDER_ACTIONS;
+		const target = table[action];
+		if (!target) {
+			return fail(`不认识的 ${name} action：${action}。可用：${Object.keys(table).join(" | ")}`);
+		}
+		name = target;
+	}
+
 	switch (name) {
 		case "nf_workspaces": {
 			const raw = (await call(cfg, { path: "/api/workspaces" })) as unknown;

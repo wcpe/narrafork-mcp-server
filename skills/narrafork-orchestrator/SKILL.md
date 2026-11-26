@@ -59,9 +59,11 @@ description: 把 NarraFork 当执行层，用 nf_* 工具派活、并行调度�
 `nf_ping`（探活，第一次先用它）· `nf_whoami` · `nf_login` · `nf_mfa_verify`
 `nf_projects` · `nf_devices` · `nf_models` · `nf_reasoning_effort`
 
-**环境与资源（全部只读，按模块聚合）**
+**环境与资源（按模块聚合）**
 `nf_settings`（配置与可用模型：overview / runtime / context-thresholds / search-protocols / providers）
-`nf_fs`（浏览远端文件系统：browse / preview / download-ticket，不能写删除改名）
+`nf_sysinfo`（**本机环境一次看清**：OS / CPU / 内存 / 磁盘剩余 / 常用路径，以及 node/java/gradle/python/go/git/docker 等 12 种运行时是否安装及版本。只读，本机直接采集）
+`nf_fs`（读写远端文件系统：browse / preview / download-ticket / grep / glob，写动作见下）
+`nf_reflection`（设危险反思级别，必须 light / standard / strict 之一）
 `nf_search_all`（全局搜索，跨会话与内容；区别于只在单会话内搜的 `nf_search`）
 `nf_notifications`（通知：list / unread-count）
 `nf_prompts`（提示词库：list / get）
@@ -73,16 +75,54 @@ description: 把 NarraFork 当执行层，用 nf_* 工具派活、并行调度�
 
 ### 派活前先看清环境
 
-不要凭空假设模型可用。开工前用这几个确认：
+不要凭空假设模型可用、也不要猜机器上装了什么。开工前用这几个确认：
 
 ```text
+nf_sysinfo()                        → 这台机器有什么：CPU/内存/磁盘、装没装 JDK/Gradle/Docker
 nf_settings({action:"providers"})   → 这台 NarraFork 有哪些模型可用
 nf_usage({action:"stats"})          → 还能跑多少
-nf_fs({action:"browse", path:"/"})  → 项目在哪
+nf_projects()                       → 有哪些项目、在哪个路径
 ```
 
-**注意 `nf_fs` 只读。** 需要写文件时，让 NarraFork 的会话用它的工具做，不要试图绕过——
-这个工具刻意不提供 write/delete/rename，因为那等于把整台服务器的写权限交给外部 AI。
+`nf_sysinfo` 是排「环境类失败」的第一站。会话报「命令找不到」时，先看它对应的运行时
+`found` 是不是 false——比反复重试有用得多。
+
+### 需要找代码 / 改代码时
+
+`nf_fs` 的搜索动作在本机执行，不消耗会话回合，适合先自己定位：
+
+```text
+nf_fs({action:"grep", path:"/repo", pattern:"函数名", extensions:[".ts"], limit:50})
+nf_fs({action:"glob", path:"/repo", pattern:"*.test.ts"})
+```
+
+`grep` 自动跳过 `node_modules` / `.git` / `dist` 和二进制文件。
+
+**改文件优先派给会话**，那是它的强项（有结构化编辑、能跑测试验证）。只有在这两种情况才用
+`nf_fs` 自己写：
+
+- 改的是会话工作区之外的配置文件，派给它反而要绕
+- 只是机械替换一处确定唯一的字符串
+
+`nf_fs` 的写动作（write / edit / delete / mkdir / rename）需要 `allowFsWrite` 开启，
+且必须传 `narratorId`——NarraFork 用那个会话的 cwd 界定可写范围。写到范围外会被拒绝，
+这是它的保护，不是 bug。
+
+`edit` 在 `oldString` 出现多处时会直接报错。不要换个写法硬试，补足上下文让它唯一。
+
+各动作对 NarraFork 版本要求不同（`write` 较宽松，`delete` / `mkdir` / `rename` 需 ≥ 0.9.16）。
+报「当前 NarraFork 上不可用」时，不要重试——换 `nf_send` 派给会话做。
+
+### 反思级别必须显式给
+
+`nf_create` / `nf_dispatch` 建会话时会自动带上 `light`，不用你操心。但如果你要改：
+
+```text
+nf_reflection({id:"...", dangerReflection:"light"})   // 或 standard / strict
+```
+
+**不接受 `inherit` 与 `off`**，传了会被拦下。`inherit` 会让防护随全局漂移，`off` 等于允许
+不经思考执行 reset / push / 删除。拦截在请求发出之前生效，不会先发出去再报错。
 
 **结构化解析（StructView 之类）无法通过 MCP 调用**：那是 NarraFork 内部的 agent 工具，
 没有对外 REST 端点。想用结构化方式看代码，就派给 NarraFork 会话，让它用自己的工具做。
@@ -276,6 +316,7 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 ## 一页速查
 
 ```text
+看环境  nf_sysinfo()                                  → CPU/内存/磁盘/装了什么运行时
 派活    nf_dispatch({tasks:[...]})                    → 拿 dispatchId
 批量建   tasks 项给 title                            → 自动建会话
 复用会话 tasks 项给 id                               → 直接发消息
@@ -283,7 +324,10 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 快照    nf_collect({dispatchId})                      → 立即返回
 单条发  nf_send({id, message, queueMode?})
 答题    nf_questions → nf_answer                      → 答完自己继续
-要产出  nf_search / nf_watch / nf_git / nf_fs
+找代码  nf_fs({action:"grep"|"glob", path, pattern})  → 本机搜，不耗会话
+改文件  nf_fs({action:"write"|"edit", ..., narratorId}) → 需 allowFsWrite
+反思    nf_reflection({id, dangerReflection:"light"})  → 只收 light/standard/strict
+要产出  nf_search / nf_watch / nf_git
 纠偏    nf_send({..., queueMode:"tool"|"turn"|"interrupt"})
 打断    nf_stop({id})
 ```

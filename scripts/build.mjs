@@ -32,6 +32,7 @@ mkdirSync(dirname(outfile), { recursive: true });
 const SKILLS = [
 	{ file: "narrafork-orchestrator", define: "__BUNDLED_SKILL_ORCHESTRATOR__" },
 	{ file: "narrafork-mcp-cli", define: "__BUNDLED_SKILL_CLI__" },
+	{ file: "narrafork-discover", define: "__BUNDLED_SKILL_DISCOVER__" },
 ];
 
 const skillDefines = {};
