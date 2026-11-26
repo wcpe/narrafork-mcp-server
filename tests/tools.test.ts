@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { call } from "../src/api.ts";
 import type { Config } from "../src/config.ts";
-import { callTool, TOOL_DEFS } from "../src/tools.ts";
+import { callTool, moduleOf, TOOL_DEFS } from "../src/tools/index.ts";
 
 /**
  * 工具路径构造测试。
@@ -378,5 +378,39 @@ describe("参数校验与错误归一", () => {
 			}),
 		);
 		await expect(call(cfg, { path: "/api/x" })).rejects.toMatchObject({ code: "NETWORK" });
+	});
+});
+
+describe("模块拆分后的分派完整性", () => {
+	// 回归保护：拆成多模块后，工具声明与处理函数分散在各文件里。
+	// 若某个工具只加了 defs 却忘了写 case，它会"声明了但没人处理"，
+	// 表现为调用时返回一句实现缺陷的错误——这类问题必须在测试里拦住，
+	// 而不是等线上发现。
+	it("每个声明的工具都能被某个模块认领", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("{}", { status: 200 })),
+		);
+		const unhandled: string[] = [];
+		for (const def of TOOL_DEFS) {
+			try {
+				const r = await callTool(def.name, {}, { cfg });
+				const text = r.content[0]?.text ?? "";
+				if (text.includes("没有模块处理它")) unhandled.push(def.name);
+			} catch {
+				// 缺必填参数抛错是正常行为，说明该工具有模块在处理
+			}
+		}
+		expect(unhandled).toEqual([]);
+	});
+
+	it("工具名不重复", () => {
+		const names = TOOL_DEFS.map((d) => d.name);
+		expect(names.length).toBe(new Set(names).size);
+	});
+
+	it("每个工具都能追溯到所属模块", () => {
+		const missing = TOOL_DEFS.filter((d) => moduleOf(d.name) === null).map((d) => d.name);
+		expect(missing).toEqual([]);
 	});
 });

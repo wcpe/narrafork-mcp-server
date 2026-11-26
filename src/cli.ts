@@ -27,7 +27,7 @@ import {
 	tokenAgeMs,
 	tokenLifetime,
 } from "./config.ts";
-import { TOOL_DEFS } from "./tools.ts";
+import { TOOL_DEFS } from "./tools/index.ts";
 import { confirm, readHidden, readLine } from "./tty.ts";
 
 /** 版本号与 package.json 保持一致 */

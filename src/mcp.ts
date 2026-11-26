@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type Config, resolveToken, tokenLifetime } from "./config.ts";
-import { callTool, TOOL_DEFS } from "./tools.ts";
+import { callTool, TOOL_DEFS } from "./tools/index.ts";
 
 /**
  * McpServer 工厂。

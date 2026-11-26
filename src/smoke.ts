@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { ApiError, call } from "./api.ts";
 import type { Config } from "./config.ts";
-import { callTool, TOOL_DEFS } from "./tools.ts";
+import { callTool, TOOL_DEFS } from "./tools/index.ts";
 
 let pass = 0;
 let fail = 0;
