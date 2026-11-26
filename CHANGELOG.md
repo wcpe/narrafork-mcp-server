@@ -14,6 +14,16 @@
 
 ### 新增
 
+- **HTTP 服务常驻化：`start` / `stop` / `restart` / `status` / `key`**
+  之前每次都要在前台拼一长串参数启动 `serve --http --port ... --api-key ...`，密钥进 shell history、终端一关服务就死。现在配置一次，以后只敲 `start`
+  - 配置项 `httpPort` / `httpHost` / `httpPath` / `httpApiKey` 走 `set` 写进 `config.json`，`start` 不带参数也能起对
+  - 首次 `start` 自动生成密钥存进 `http-key.txt`（0600），不需要用户先准备
+  - **密钥不经 argv 与 env 传给后台服务**：前者 `ps` 可见，后者 `/proc/<pid>/environ` 可读。服务自己读 0600 文件
+  - `start` 会等 `/healthz` 真通过才报成功；失败时打印日志末尾，避免「报成功其实没起来」
+  - 判活以 `/healthz` 为准而非 pid 存在性：pid 会被系统复用，只看 pid 会把已死服务报成运行中
+  - `key --rotate` 轮换密钥，提示需 `restart` 才生效（运行中的进程仍持有旧值）
+  - 未知 pidfile（手工前台跑的 `serve --http`）时 `stop` 拒绝猜测该杀谁，提示回原终端处理
+  - 刻意不做开机自启与崩溃重启：`start` 起的是 detached 进程，重启机器或进程退出后需重新 `start`
 - **并行编排工具 `nf_dispatch` / `nf_collect`**：外部客户端调 NarraFork 时有两种形态——能并发的，和一次只能推进一件事且没有子代理的。后者若在自己的回合里「发一条→等→查→再发」，就是拿最弱的串行去跑 NarraFork 最强的并行，属资源错配
   - `nf_dispatch` 一次把多条任务并行派给多个会话，立即返回 `dispatchId`。每项可给 `id` 复用已有会话，或给 `title` 自动新建
   - 任务级 `model` / `permissionMode` / `deviceId` 可覆盖批次默认值

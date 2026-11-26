@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
 	chmodSync,
 	copyFileSync,
@@ -70,6 +71,8 @@ const ENV_KEYS = [
 	"NARRAFORK_ALLOW_WRITE",
 	"NARRAFORK_LOCALE",
 	"NARRAFORK_TIMEOUT_MS",
+	"NARRAFORK_HTTP_PORT",
+	"NARRAFORK_HTTP_HOST",
 ] as const;
 
 export interface Config {
@@ -87,6 +90,22 @@ export interface Config {
 	 * 无论中间怎么自动续期都突破不了。记录这个起点，才能提前提醒。
 	 */
 	loggedInAt: number;
+	/**
+	 * HTTP 常驻服务的监听参数。
+	 *
+	 * 与其它字段一样在 DEFAULTS 里给出默认值，靠 merge() 补齐：
+	 * 老配置文件里没有这些键也能正常加载，不需要写迁移逻辑。
+	 */
+	httpPort: number;
+	httpHost: string;
+	httpPath: string;
+	/**
+	 * 访问密钥文件路径。
+	 *
+	 * 密钥本身不落进 config.json——那里是普通配置文件，权限宽松且容易被
+	 * 复制/备份/贴进 issue；单独文件才能收紧到 0600。
+	 */
+	httpKeyFile: string;
 }
 
 const DEFAULTS: Config = {
@@ -97,6 +116,10 @@ const DEFAULTS: Config = {
 	timeoutMs: 120_000,
 	locale: "zh-CN",
 	loggedInAt: 0,
+	httpPort: 8787,
+	httpHost: "127.0.0.1",
+	httpPath: "/mcp",
+	httpKeyFile: join(CONFIG_DIR, "http-key.txt"),
 };
 
 /** 极简 .env 解析：KEY=VALUE，支持引号与 # 注释，不做变量展开。 */
@@ -418,6 +441,9 @@ export function loadConfig(): Config {
 	if (allow !== undefined) cfg.allowWrite = allow;
 	const timeout = Number(env.NARRAFORK_TIMEOUT_MS);
 	if (Number.isFinite(timeout) && timeout > 0) cfg.timeoutMs = timeout;
+	const httpPort = Number(env.NARRAFORK_HTTP_PORT);
+	if (Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535) cfg.httpPort = httpPort;
+	if (env.NARRAFORK_HTTP_HOST) cfg.httpHost = env.NARRAFORK_HTTP_HOST;
 
 	const fixes = sanitizePaths(cfg);
 	if (fixes.length > 0) {
@@ -478,6 +504,55 @@ export function saveToken(cfg: Config, token: string): void {
 	} catch {
 		/* 写不进配置不影响本次登录 */
 	}
+}
+
+/**
+ * 读取 HTTP 访问密钥。
+ *
+ * 只从文件读，刻意不支持环境变量：`start` 拉起的子进程若靠 env 拿密钥，
+ * `/proc/<pid>/environ` 对同机进程可读，等于把密钥公开。文件有 0600 权限保护。
+ */
+export function resolveHttpKey(cfg: Config): string {
+	if (!existsSync(cfg.httpKeyFile)) return "";
+	try {
+		return readFileSync(cfg.httpKeyFile, "utf8").trim();
+	} catch {
+		/* 读不到按未设置处理 */
+	}
+	return "";
+}
+
+/**
+ * 写入 HTTP 访问密钥，并尽量收紧文件权限。
+ *
+ * 与 saveToken 同样的处理：已存在的文件不会被 writeFileSync 的 mode 改权限，
+ * 所以显式再 chmod 一次。
+ */
+export function saveHttpKey(cfg: Config, key: string): void {
+	const p = cfg.httpKeyFile;
+	mkdirSync(dirname(p), { recursive: true });
+	writeFileSync(p, key.trim() + "\n", { encoding: "utf8", mode: 0o600 });
+	try {
+		chmodSync(p, 0o600);
+	} catch {
+		/* Windows 或只读挂载，忽略 */
+	}
+}
+
+/** 生成一个足够长的随机密钥（base64url，32 字节 → 43 字符） */
+export function generateHttpKey(): string {
+	return randomBytes(32).toString("base64url");
+}
+
+/**
+ * 构造一份用于测试的完整配置。
+ *
+ * 存在的理由：Config 是封闭结构，手写字面量会随字段增加而失效——
+ * 每加一个字段，所有测试与冒烟脚本都要跟着改一遍。集中在这里，
+ * 新增字段只影响这一处。
+ */
+export function testConfig(over: Partial<Config> = {}): Config {
+	return { ...DEFAULTS, ...over };
 }
 
 /** 会话的硬性存活上限（与 NarraFork 的 ABSOLUTE_SESSION_MAX_SECONDS 一致） */

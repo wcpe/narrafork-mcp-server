@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Config } from "./config.ts";
+import { type Config, testConfig } from "./config.ts";
 import { startHttpServer } from "./http.ts";
 import { REMOTE_DISABLED_TOOLS } from "./mcp.ts";
 
@@ -35,7 +35,7 @@ function check(name: string, cond: boolean, detail = ""): void {
 const root = mkdtempSync(join(tmpdir(), "nf-http-smoke-"));
 const tokenFile = join(root, "token.txt");
 
-const cfg: Config = {
+const cfg: Config = testConfig({
 	baseUrl: "http://127.0.0.1:1", // 故意不可达，用于稳定制造网络错误
 	token: "",
 	tokenFile,
@@ -43,7 +43,7 @@ const cfg: Config = {
 	timeoutMs: 1500,
 	locale: "zh-CN",
 	loggedInAt: 0,
-};
+});
 
 const API_KEY = "test-key-0123456789abcdef";
 const MCP_PATH = "/mcp";

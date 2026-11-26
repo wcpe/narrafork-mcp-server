@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { ApiError, call } from "./api.ts";
-import type { Config } from "./config.ts";
+import { type Config, testConfig } from "./config.ts";
 import { callTool, TOOL_DEFS } from "./tools/index.ts";
 
 let pass = 0;
@@ -22,7 +22,7 @@ function check(name: string, cond: boolean, detail = ""): void {
 const root = mkdtempSync(join(tmpdir(), "nf-mcp-smoke-"));
 const tokenFile = join(root, "token.txt");
 
-const baseCfg: Config = {
+const baseCfg: Config = testConfig({
 	baseUrl: "http://127.0.0.1:1", // 故意指向没有服务的地方，用于测网络错误
 	token: "",
 	tokenFile,
@@ -30,7 +30,7 @@ const baseCfg: Config = {
 	timeoutMs: 2000,
 	locale: "zh-CN",
 	loggedInAt: 0,
-};
+});
 
 /** 取工具结果里的文本，避免每处都写索引与可选链 */
 function textOf(r: { content: { type: string; text: string }[] }): string {

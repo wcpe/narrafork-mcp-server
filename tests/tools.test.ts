@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { call } from "../src/api.ts";
-import type { Config } from "../src/config.ts";
+import { type Config, testConfig } from "../src/config.ts";
 import { callTool, moduleOf, TOOL_DEFS } from "../src/tools/index.ts";
 
 /**
@@ -70,7 +70,7 @@ function pathOf(url: string): string {
 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), "nf-test-"));
-	cfg = {
+	cfg = testConfig({
 		baseUrl: "http://127.0.0.1:9999",
 		token: "test-token",
 		tokenFile: join(root, "token.txt"),
@@ -78,7 +78,7 @@ beforeEach(() => {
 		timeoutMs: 5000,
 		locale: "zh-CN",
 		loggedInAt: Date.now(),
-	};
+	});
 	captured = [];
 });
 

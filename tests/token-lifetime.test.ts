@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ABSOLUTE_SESSION_MAX_MS, SESSION_RENEW_BEFORE_MS, tokenLifetime } from "../src/config.ts";
+import {
+	ABSOLUTE_SESSION_MAX_MS,
+	SESSION_RENEW_BEFORE_MS,
+	testConfig,
+	tokenLifetime,
+} from "../src/config.ts";
 
 /**
  * 令牌寿命估算。
@@ -16,15 +21,15 @@ const DAY = 24 * 60 * 60 * 1000;
 function cfgAt(loggedInAt: number) {
 	const root = mkdtempSync(join(tmpdir(), "nf-life-"));
 	cleanup.push(root);
-	return {
+	return testConfig({
 		baseUrl: "http://127.0.0.1:1",
 		token: "t",
 		tokenFile: join(root, "token.txt"),
 		allowWrite: false,
 		timeoutMs: 1000,
-		locale: "zh-CN" as const,
+		locale: "zh-CN",
 		loggedInAt,
-	};
+	});
 }
 
 let cleanup: string[] = [];

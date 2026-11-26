@@ -135,27 +135,65 @@ narrafork-mcp install cursor --npx
 
 ChatGPT、Devin 这类跑在别人云上的应用拿不到你的 `127.0.0.1`，也没法 fork 子进程。它们只能连一个**公网可达的 HTTPS 端点**，所以要用 HTTP 模式。
 
-### 1. 生成访问密钥
+### 1. 关于访问密钥
+
+`narrafork-mcp start` 首次运行时会自动生成一个密钥并保存到 `~/.narrafork-mcp/http-key.txt`（权限 0600），不需要你手工准备。用 `narrafork-mcp key` 可以把它打印出来填进客户端。
+
+想自己指定一个也行：
+
+```bash
+narrafork-mcp set httpApiKey <你自己的密钥>   # 至少 16 字符
+```
+
+或者直接生成一段随机串再交给 `set`：
 
 ```bash
 node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 ```
 
+密钥不会出现在命令行参数里，也不会通过环境变量传给服务进程——前者能被 `ps` 看到，后者能被 `/proc/<pid>/environ` 读到。服务自己从那个 0600 文件读。
+
 ### 2. 启动服务
 
+配一次，以后只用 `start`：
+
 ```bash
-narrafork-mcp serve --http --port 8787 --api-key <上面生成的密钥>
+narrafork-mcp set httpPort 8787    # 端口、监听地址、路径都可在这一步定好
+narrafork-mcp start
 ```
 
-启动后打印：
+`start` 会做三件事：缺密钥就自动生成一个存进 `~/.narrafork-mcp/http-key.txt`（权限 0600）、把服务拉到后台、**等健康检查真的通过**才报成功。失败时直接把日志末尾打出来，不会出现"报成功但其实没起来"。
 
 ```text
-MCP Streamable HTTP 已启动
-  监听      127.0.0.1:8787
+已生成访问密钥并保存到 /home/you/.narrafork-mcp/http-key.txt
+HTTP 服务已启动
   端点      http://127.0.0.1:8787/mcp
   健康检查  http://127.0.0.1:8787/healthz
-  工具      已注册（数量见启动日志）
+  进程      2924196
+  访问密钥  vwbR0U…u6nU（共 43 字符）
+  写操作    已禁用（只读）
+  日志      /home/you/.narrafork-mcp/http.log
 ```
+
+配套命令：
+
+| 命令 | 作用 |
+|---|---|
+| `narrafork-mcp start` | 后台启动；已在跑则直接返回（幂等） |
+| `narrafork-mcp stop` | 停止（SIGTERM，10 秒不退才 SIGKILL） |
+| `narrafork-mcp restart` | 改配置、轮换密钥后用它生效 |
+| `narrafork-mcp status` | 同时报告登录状态与 HTTP 服务状态 |
+| `narrafork-mcp key` | 打印密钥；`key --rotate` 轮换 |
+
+也能只在前台跑（调试时方便看输出）：
+
+```bash
+narrafork-mcp serve --http --port 8787 --api-key <密钥>
+```
+
+前台模式不写 pidfile，因此不受 `stop` 管理，用 Ctrl+C 结束。如果端口上有服务在响应但找不到 pidfile，`stop` 不会去猜该杀谁，而是提示你回原终端处理。
+
+> **不做开机自启。** `start` 起的是一个 detached 进程，机器重启后不会自动拉起，需要再执行一次 `start`；进程崩溃同理。需要自启可自行加进登录脚本，或改用 systemd 用户单元。
 
 ### 3. 挂隧道暴露出去
 
@@ -171,16 +209,20 @@ cloudflared tunnel --url http://127.0.0.1:8787
 
 ### 参数
 
-| 参数 | 默认 | 说明 |
-|---|---|---|
-| `--port` | `8787` | 监听端口 |
-| `--host` | `127.0.0.1` | 监听地址；有隧道时保持默认即可 |
-| `--path` | `/mcp` | MCP 端点路径 |
-| `--api-key` | **必填** | 可重复传多个；也可用 `NARRAFORK_HTTP_API_KEY`（逗号分隔） |
-| `--disable-tools` | 无 | 额外禁用工具，可重复 |
-| `--cors` | 无 | 允许的来源，可重复；`*` 表示全部 |
-| `--max-body` | 4 MB | 请求体上限 |
-| `--json-response` | 否 | 用 JSON 替代 SSE 返回，便于简单客户端 |
+常驻模式用 `set` 配置（写进 `config.json`），前台模式用下面的命令行参数覆盖。
+
+| 参数 | 配置键 | 默认 | 说明 |
+|---|---|---|---|
+| `--port` | `httpPort` | `8787` | 监听端口 |
+| `--host` | `httpHost` | `127.0.0.1` | 监听地址；有隧道时保持默认即可 |
+| `--path` | `httpPath` | `/mcp` | MCP 端点路径 |
+| `--api-key` | `httpApiKey` | 密钥文件 | 可重复传多个；也可用 `NARRAFORK_HTTP_API_KEY`（逗号分隔） |
+| `--disable-tools` | — | 无 | 额外禁用工具，可重复 |
+| `--cors` | — | 无 | 允许的来源，可重复；`*` 表示全部 |
+| `--max-body` | — | 4 MB | 请求体上限 |
+| `--json-response` | — | 否 | 用 JSON 替代 SSE 返回，便于简单客户端 |
+
+命令行参数的优先级高于配置文件，所以前台调试时可以临时改端口而不动配置。
 
 ### 为什么必须配密钥
 
@@ -217,13 +259,23 @@ narrafork-mcp serve --http --api-key <密钥> \
 ## 常用命令
 
 ```bash
-narrafork-mcp status            # 检查连通性、登录状态与令牌剩余寿命
+narrafork-mcp status            # 登录状态 + 令牌寿命 + HTTP 服务状态
 narrafork-mcp renew             # 临近 30 天上限时重新登录
 narrafork-mcp config            # 显示配置位置与当前设置
 narrafork-mcp set baseUrl http://127.0.0.1:3000
 narrafork-mcp set allowWrite true      # 允许写操作（默认只读）
 narrafork-mcp tools             # 列出全部工具
 narrafork-mcp logout            # 清除本地令牌并吊销服务端会话
+```
+
+管理常驻 HTTP 服务：
+
+```bash
+narrafork-mcp start             # 后台启动（首次自动生成密钥）
+narrafork-mcp stop              # 停止
+narrafork-mcp restart           # 配置或密钥变更后生效
+narrafork-mcp key               # 打印访问密钥；--rotate 轮换
+narrafork-mcp set httpPort 8787 # 也有 httpHost / httpPath / httpApiKey
 ```
 
 每个命令都有详细帮助，两种写法等价：
@@ -276,9 +328,22 @@ narrafork-mcp set allowWrite true
 | 平台 | 路径 |
 |---|---|
 | Windows | `%USERPROFILE%\.narrafork-mcp\` |
-| macOS / Linux | `~/.config/narrafork-mcp/` |
+| macOS / Linux | `~/.narrafork-mcp/` |
 
 用 `NARRAFORK_CONFIG_DIR` 可以覆盖。从老版本（配置写在仓库目录里）升级时会自动迁移一次。
+
+目录里的文件：
+
+| 文件 | 内容 | 权限 |
+|---|---|---|
+| `config.json` | baseUrl、allowWrite、httpPort 等普通配置 | 默认 |
+| `token.txt` | 登录令牌 | `0600` |
+| `http-key.txt` | HTTP 访问密钥 | `0600` |
+| `http.pid` | 常驻服务的 pid，仅运行时存在 | 默认 |
+| `http.log` | 常驻服务的 stdout/stderr | 默认 |
+| `.env.local` | 可选的环境变量覆盖 | 默认 |
+
+密钥单独放一个文件而不是塞进 `config.json`：后者是普通配置文件，容易被复制、备份或贴进 issue，单独文件才能收紧到 `0600`。
 
 ## 安全说明
 
@@ -288,14 +353,16 @@ narrafork-mcp set allowWrite true
 - **令牌存在本机。** POSIX 系统上文件权限为 `0600`。
 - **写开关粒度粗。** `allowWrite` 是全局布尔值，打开后所有写操作一起放行，无法只开放部分能力。
 - **HTTP 模式另需访问密钥。** 没有密钥拒绝启动。但要注意这是**应用层鉴权**，不是沙箱：密钥泄露就等于失守。公网部署时至少用长随机密钥，并用 `--disable-tools` 摘掉不需要的危险工具。
+- **密钥不经命令行传递。** `start` 拉起后台服务时既不把密钥放进 argv（`ps` 可见），也不放进环境变量（`/proc/<pid>/environ` 可读），而是让服务自己读 0600 文件。
+- **配置目录应属当前用户。** 常驻服务靠 `http.pid` 判断该停哪个进程。如果配置目录被多用户共享，`stop` 有误杀他人进程的风险。
 
 ## 开发
 
 ```bash
 pnpm run build        # 打包成单文件 bin/narrafork-mcp.mjs
 pnpm run smoke        # 冒烟测试（29 项，不依赖网络）
-pnpm run smoke:http   # HTTP 模式冒烟测试（28 项，自带服务，随机端口）
-pnpm run test         # 单元测试
+pnpm run smoke:http   # HTTP 模式冒烟测试（自带服务，随机端口）
+pnpm run test         # 单元测试（56 项）
 pnpm run check        # typecheck + lint + test
 pnpm run serve        # 直接从源码以 MCP stdio 运行
 pnpm run cli -- --help   # 从源码跑 CLI
