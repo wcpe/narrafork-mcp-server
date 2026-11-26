@@ -80,6 +80,15 @@ export interface Config {
 	token: string;
 	tokenFile: string;
 	allowWrite: boolean;
+	/**
+	 * 文件系统写开关，与 allowWrite 分开。
+	 *
+	 * 为什么不能并进 allowWrite：allowWrite 管的是「通过 NarraFork 的 REST 改
+	 * NarraFork 自己的数据」，而这一项管的是「直接改这台机器上的文件」。
+	 * 后者覆盖面更广、后果更直接——一旦放开，持有 HTTP 密钥的客户端可以改
+	 * 任意源码、配置、凭证文件。两者的爆炸半径不是一个量级，不该共用一个开关。
+	 */
+	allowFsWrite: boolean;
 	timeoutMs: number;
 	locale: "en" | "zh-CN";
 	/**
@@ -113,6 +122,7 @@ const DEFAULTS: Config = {
 	token: "",
 	tokenFile: join(CONFIG_DIR, "token.txt"),
 	allowWrite: false,
+	allowFsWrite: false,
 	timeoutMs: 120_000,
 	locale: "zh-CN",
 	loggedInAt: 0,
@@ -332,6 +342,7 @@ function migrateLegacyIfNeeded(): string[] {
 					"NARRAFORK_LOCALE",
 					"NARRAFORK_TIMEOUT_MS",
 					"NARRAFORK_ALLOW_WRITE",
+					"NARRAFORK_ALLOW_FS_WRITE",
 					"NARRAFORK_TOKEN",
 					"NARRAFORK_TOKEN_FILE",
 				].filter((k) => sl[k] !== undefined && sl[k] !== "");
@@ -439,6 +450,8 @@ export function loadConfig(): Config {
 	}
 	const allow = toBool(env.NARRAFORK_ALLOW_WRITE);
 	if (allow !== undefined) cfg.allowWrite = allow;
+	const allowFs = toBool(env.NARRAFORK_ALLOW_FS_WRITE);
+	if (allowFs !== undefined) cfg.allowFsWrite = allowFs;
 	const timeout = Number(env.NARRAFORK_TIMEOUT_MS);
 	if (Number.isFinite(timeout) && timeout > 0) cfg.timeoutMs = timeout;
 	const httpPort = Number(env.NARRAFORK_HTTP_PORT);

@@ -205,11 +205,16 @@ const COMMAND_HELP: Record<string, string> = {
 可设置的键：
   baseUrl     NarraFork 服务地址，必须以 http:// 或 https:// 开头
   allowWrite  true/false，是否允许创建会话、发消息、停止、改模型
+  allowFsWrite true/false，是否允许通过 nf_fs 改这台机器上的文件
   locale      en | zh-CN
   timeoutMs   单次请求超时（毫秒）
 
 关于 allowWrite：默认是 false（只读）。开启后外部 AI 可以创建会话、
 发消息、执行终端与 git 操作。这不是疏漏，是安全默认值。
+
+关于 allowFsWrite：与 allowWrite 分开，因为覆盖面不同——那个管 NarraFork
+自己的数据（会话、消息、git），这个管磁盘上的文件。写文件受会话 cwd 界定
+但不是沙箱，一旦开启，持有 HTTP 密钥的一方就能改源码与配置。
 
 如果某个键改不动，说明有环境变量在覆盖它——命令会明确告诉你是哪个。
 `,
@@ -545,6 +550,7 @@ async function doStatus(cfg: Config): Promise<number> {
 	console.log(
 		`写操作：  ${cfg.allowWrite ? "已允许（可创建会话/发消息/停止/改模型）" : "被禁用（只读）"}`,
 	);
+	console.log(`文件写：  ${cfg.allowFsWrite ? "已允许（nf_fs 可改磁盘文件）" : "被禁用"}`);
 
 	const token = resolveToken(cfg);
 	if (!token) {
@@ -615,6 +621,7 @@ function doConfig(cfg: Config): number {
 				configExists: existsSync(CONFIG_PATH),
 				baseUrl: cfg.baseUrl,
 				allowWrite: cfg.allowWrite,
+				allowFsWrite: cfg.allowFsWrite,
 				locale: cfg.locale,
 				timeoutMs: cfg.timeoutMs,
 				token: mask(resolveToken(cfg)),
@@ -635,7 +642,7 @@ function doConfig(cfg: Config): number {
 function doSet(key: string | undefined, value: string | undefined): number {
 	if (!key || value === undefined) {
 		console.error("用法：narrafork-mcp set <键> <值>");
-		console.error("可设置的键：baseUrl, allowWrite, locale, timeoutMs");
+		console.error("可设置的键：baseUrl, allowWrite, allowFsWrite, locale, timeoutMs");
 		console.error("            httpPort, httpHost, httpPath, httpApiKey");
 		return 2;
 	}
@@ -675,6 +682,16 @@ function doSet(key: string | undefined, value: string | undefined): number {
 			console.log(on ? "写操作已允许。" : "写操作已禁用（只读）。");
 			if (on) {
 				console.log("注意：允许写意味着外部 AI 可以创建会话、发消息、执行终端与 git 操作。");
+			}
+			return 0;
+		}
+		case "allowFsWrite": {
+			const on = ["1", "true", "yes", "on"].includes(value.toLowerCase());
+			saveConfig({ allowFsWrite: on });
+			console.log(on ? "文件写操作已允许。" : "文件写操作已禁用。");
+			if (on) {
+				console.log("注意：允许文件写意味着外部 AI 可以改这台机器上的任意文件");
+				console.log("（受会话 cwd 界定，但不是沙箱）。它独立于 allowWrite。");
 			}
 			return 0;
 		}
@@ -744,7 +761,7 @@ function doSet(key: string | undefined, value: string | undefined): number {
 		}
 		default:
 			console.error(`不认识的键：${key}`);
-			console.error("可设置的键：baseUrl, allowWrite, locale, timeoutMs");
+			console.error("可设置的键：baseUrl, allowWrite, allowFsWrite, locale, timeoutMs");
 			console.error("            httpPort, httpHost, httpPath, httpApiKey");
 			return 2;
 	}

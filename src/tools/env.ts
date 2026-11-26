@@ -1,6 +1,168 @@
+import { readFile } from "node:fs/promises";
 import { call } from "../api.ts";
 import { login, mfaVerify } from "../auth.ts";
-import { fail, num, ok, optNum, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
+import type { Config } from "../config.ts";
+import { globFiles, grepFiles } from "../filesearch.ts";
+import { collectSystemInfo } from "../sysinfo.ts";
+import {
+	arr,
+	fail,
+	num,
+	ok,
+	optNum,
+	optStr,
+	S,
+	str,
+	type ToolDef,
+	type ToolHandler,
+} from "./types.ts";
+
+/**
+ * 各写动作在 NarraFork 上的可用性。
+ *
+ * 实测发现：0.9.14 上 `/api/fs/write` 可用（能真实落盘），但
+ * `/api/fs/delete` 返回 404。也就是说这批端点并非同一版本引入，
+ * 不能整批假设可用。
+ *
+ * 与其让调用方看到一个裸的 HTTP 404 去猜"是路径错还是接口没有"，
+ * 这里直接把已知的版本要求写进错误信息——两种情况的修复动作完全不同，
+ * 混在一起只会让调用方反复重试同一个请求。
+ */
+const FS_WRITE_VERSION_NOTES: Record<string, string> = {
+	delete: "delete 需要 NarraFork ≥ 0.9.16",
+	rename: "rename 需要 NarraFork ≥ 0.9.16",
+	mkdir: "mkdir 需要 NarraFork ≥ 0.9.16",
+};
+
+/**
+ * 文件写动作。
+ *
+ * 这些全部转给 NarraFork 的 /api/fs/*，而不是在本进程直接写盘。理由是
+ * NarraFork 的写入路径自带一串本进程没有的保护：会话 cwd 界定可写范围、
+ * 拒绝密钥类路径、拒绝符号链接逃逸、乐观锁、写前快照。绕过它直接写等于
+ * 把这些保护全部丢掉。
+ *
+ * 代价是必须带 narratorId——服务端用它查会话的 cwd，那就是可写根。
+ */
+async function fsWriteActions(action: string, args: Record<string, unknown>, cfg: Config) {
+	// 独立开关：文件写权限比 allowWrite 覆盖面更广，不能共用一把闸
+	if (!cfg.allowFsWrite) {
+		return fail(
+			"文件写操作被禁用。运行 `narrafork-mcp set allowFsWrite true` 才允许改这台机器上的文件。" +
+				"注意它与 allowWrite 是两个独立开关：那个管 NarraFork 的数据，这个管磁盘上的文件。",
+		);
+	}
+
+	const narratorId = str(args, "narratorId");
+	const path = str(args, "path");
+
+	try {
+		return await runFsWrite(action, args, cfg, narratorId, path);
+	} catch (err) {
+		// 把"接口不存在"与"路径/权限问题"区分开：前者只能升级 NarraFork，后者改参数即可
+		const code = (err as { code?: string })?.code;
+		if (code === "HTTP_404" && FS_WRITE_VERSION_NOTES[action]) {
+			return fail(
+				`${action} 在当前 NarraFork 上不可用（${FS_WRITE_VERSION_NOTES[action]}）。` +
+					`这不是路径或权限问题，请不要重试同一请求。` +
+					`可用的替代：用 nf_send 让会话执行，或让 NarraFork 升级后再用。`,
+			);
+		}
+		throw err;
+	}
+}
+
+async function runFsWrite(
+	action: string,
+	args: Record<string, unknown>,
+	cfg: Config,
+	narratorId: string,
+	path: string,
+) {
+	switch (action) {
+		case "write": {
+			const body: Record<string, unknown> = {
+				path,
+				content: str(args, "content"),
+				narratorId,
+			};
+			if (args["overwrite"] === true) {
+				// baseHash 为 null 表示"我要新建"；服务端在目标已存在时会拒绝。
+				// 允许覆盖时先读当前内容算出 sha256，构成乐观锁。
+				try {
+					const { createHash } = await import("node:crypto");
+					const cur = await readFile(path);
+					body.baseHash = createHash("sha256").update(cur).digest("hex");
+				} catch {
+					// 读不到（不存在）就保持不传，语义即"新建"
+				}
+			}
+			return ok(await call(cfg, { method: "POST", path: "/api/fs/write", body, write: true }));
+		}
+		case "edit": {
+			const oldString = str(args, "oldString");
+			const newString = str(args, "newString");
+			if (oldString === newString) return fail("oldString 与 newString 相同，没有意义");
+			let original: string;
+			try {
+				original = await readFile(path, "utf8");
+			} catch (err) {
+				return fail(`读不到目标文件：${(err as Error).message}`);
+			}
+			const first = original.indexOf(oldString);
+			if (first < 0) return fail("目标文件里找不到 oldString");
+			if (original.indexOf(oldString, first + 1) >= 0) {
+				// 多处匹配时静默替换第一处是最容易造成事故的行为，必须让调用方改得更精确
+				return fail("oldString 在文件中出现多次，请提供更多上下文使其唯一");
+			}
+			const next = original.slice(0, first) + newString + original.slice(first + oldString.length);
+			const { createHash } = await import("node:crypto");
+			const body = {
+				path,
+				content: next,
+				narratorId,
+				baseHash: createHash("sha256").update(original).digest("hex"),
+			};
+			return ok(await call(cfg, { method: "POST", path: "/api/fs/write", body, write: true }));
+		}
+		case "delete": {
+			return ok(
+				await call(cfg, {
+					method: "POST",
+					path: "/api/fs/delete",
+					body: { path, narratorId },
+					write: true,
+				}),
+			);
+		}
+		case "mkdir": {
+			// 服务端契约是 parent + name，不是一个完整路径
+			const parent = optStr(args, "path");
+			const name = str(args, "name");
+			if (!parent) return fail("mkdir 需要 path（父目录）与 name（新目录名）");
+			return ok(
+				await call(cfg, {
+					method: "POST",
+					path: "/api/fs/mkdir",
+					body: { parent, name },
+					write: true,
+				}),
+			);
+		}
+		case "rename": {
+			return ok(
+				await call(cfg, {
+					method: "POST",
+					path: "/api/fs/rename",
+					body: { path, narratorId, name: str(args, "name") },
+					write: true,
+				}),
+			);
+		}
+		default:
+			return fail(`未处理的写动作：${action}`);
+	}
+}
 
 /** env 模块的 15 个工具 */
 
@@ -118,16 +280,52 @@ export const defs: ToolDef[] = [
 	{
 		name: "nf_fs",
 		description:
-			"只读浏览 NarraFork 所在机器的文件系统。action=browse 列目录（Windows 不传 path 时返回盘符）；preview 看文件内容预览；download-ticket 取下载凭据。不能写入、删除或改名。要看代码结构时，把文件读回来后自行解析，或让 NarraFork 的会话用它的结构化工具处理。",
+			"读写 NarraFork 所在机器的文件系统。只读动作：browse 列目录、preview 看内容、" +
+			"download-ticket 取下载凭据、grep 搜内容、glob 按名找文件。" +
+			"写动作（需 allowFsWrite 开启）：write 覆盖写、edit 精确替换、delete 删文件、" +
+			"mkdir 建目录、rename 改名。写动作需要 narratorId —— NarraFork 用会话的 cwd " +
+			"界定可写范围，写到范围外会被拒绝。",
 		inputSchema: S({
-			action: { type: "string", description: "browse（默认）| preview | download-ticket" },
+			action: {
+				type: "string",
+				description:
+					"browse | preview | download-ticket | grep | glob | write | edit | delete | mkdir | rename",
+			},
 			path: {
 				type: "string",
 				description: "绝对路径。browse 省略时 Windows 返回盘符、其它系统返回主目录",
 			},
 			showHidden: { type: "boolean", description: "browse 时是否显示隐藏项" },
 			includeFiles: { type: "boolean", description: "browse 时是否连同文件一起列出（默认只列目录）" },
+			// grep / glob
+			pattern: { type: "string", description: "grep 的正则/字面量，或 glob 的文件名模式（如 *.ts）" },
+			literal: { type: "boolean", description: "grep 时把 pattern 当字面量而非正则" },
+			ignoreCase: { type: "boolean", description: "grep 时忽略大小写" },
+			extensions: {
+				type: "array",
+				items: { type: "string" },
+				description: 'grep 时只搜这些扩展名，如 [".ts",".md"]',
+			},
+			limit: { type: "number", description: "grep/glob 最多返回条数（默认 grep 100、glob 200）" },
+			// 写动作
+			narratorId: {
+				type: "string",
+				description: "写动作必填：用哪个会话的 cwd 作为可写范围",
+			},
+			content: { type: "string", description: "write 的完整文件内容" },
+			oldString: { type: "string", description: "edit 时被替换的原文（须唯一）" },
+			newString: { type: "string", description: "edit 时的替换文本" },
+			name: { type: "string", description: "mkdir / rename 的新名字（不含路径分隔符）" },
+			overwrite: { type: "boolean", description: "write 时允许覆盖已存在文件" },
 		}),
+	},
+	{
+		name: "nf_sysinfo",
+		description:
+			"探测本机环境：操作系统、CPU、内存、磁盘剩余、常用路径，以及 node/java/gradle/" +
+			"maven/python/go/dotnet/git/docker/cloudflared 等运行时是否安装及版本。" +
+			"在派活或建会话前用它确认这台机器能做什么，避免盲目试探。只读，本机直接采集。",
+		inputSchema: S({}),
 		annotations: { readOnlyHint: true },
 	},
 	{
@@ -371,9 +569,38 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 							write: true,
 						}),
 					);
+				case "grep": {
+					const root = optStr(args, "path") ?? process.cwd();
+					const r = await grepFiles({
+						root,
+						pattern: str(args, "pattern"),
+						literal: args["literal"] === true,
+						ignoreCase: args["ignoreCase"] === true,
+						extensions: arr(args, "extensions"),
+						limit: optNum(args, "limit") ?? 100,
+					});
+					return ok({ root, ...r });
+				}
+				case "glob": {
+					const root = optStr(args, "path") ?? process.cwd();
+					const r = await globFiles(root, str(args, "pattern"), optNum(args, "limit") ?? 200);
+					return ok({ root, ...r });
+				}
+				case "write":
+				case "edit":
+				case "delete":
+				case "mkdir":
+				case "rename": {
+					return await fsWriteActions(action, args, cfg);
+				}
 				default:
-					return fail(`不认识的 action：${action}。可用：browse | preview | download-ticket`);
+					return fail(
+						`不认识的 action：${action}。可用：browse | preview | download-ticket | grep | glob | write | edit | delete | mkdir | rename`,
+					);
 			}
+		}
+		case "nf_sysinfo": {
+			return ok(await collectSystemInfo());
 		}
 		case "nf_search_all": {
 			return ok(

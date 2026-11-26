@@ -28,10 +28,55 @@
 - `nf_settings` / `nf_knowledge` 不能改配置与条目
 - 需要改文件或写知识库时，让 NarraFork 的会话用它的工具做
 
-`nf_schedule` 的启停与立即执行、以及所有会话写操作，受 `allowWrite` 总闸控制（默认关闭）。
+> 例外：`nf_fs` 的写动作可以开启，但要单独的 `allowFsWrite` 开关（见下），且默认关闭。
+
+### 环境探测与文件搜索
+
+外部客户端连上来时对这台机器一无所知，只能反复试探。`nf_sysinfo` 一次性给全：
+
+```json
+{
+  "os":     { "platform": "linux", "arch": "x64", "release": "..." },
+  "cpu":    { "cores": 16, "model": "..." },
+  "memory": { "totalBytes": 84611162112, "freeBytes": 42483978240 },
+  "disks":  [{ "path": "...", "totalBytes": ..., "freeBytes": ... }],
+  "paths":  { "home": "...", "cwd": "...", "projectsRootGuess": "..." },
+  "runtimes": [{ "name": "node", "found": true, "version": "v22.23.5" }, ...]
+}
+```
+
+探测 node / pnpm / npm / java / gradle / maven / python3 / go / dotnet / git / docker / cloudflared，只跑固定的 `--version`，不执行任意命令。
+
+`nf_fs` 另有两个搜索动作，本机实现，不依赖 NarraFork：
+
+```bash
+nf_fs {action:"grep", path:"/path/to/repo", pattern:"函数名", extensions:[".ts"], limit:50}
+nf_fs {action:"glob", path:"/path/to/repo", pattern:"*.test.ts"}
+```
+
+grep 自动跳过 `node_modules` / `.git` / `dist` 等目录和二进制文件。
+
+### 文件写：独立的 allowFsWrite
+
+默认关闭。开启后 `nf_fs` 支持 `write` / `edit` / `delete` / `mkdir` / `rename`：
+
+```bash
+narrafork-mcp set allowFsWrite true
+narrafork-mcp restart
+```
+
+**与 `allowWrite` 分开是有意的**：那个管 NarraFork 自己的数据（会话、消息、git），这个管磁盘上的文件。写文件受会话 `cwd` 界定，但那是边界不是沙箱——持有 HTTP 密钥的一方可以改源码与配置。
+
+写动作需要传 `narratorId`：NarraFork 用该会话的 `cwd` 作为可写根，这是它自带的保护（还有拒绝密钥路径、拒绝符号链接逃逸、乐观锁、写前快照）。本包刻意转发到 `/api/fs/*` 而不是自己写盘，就是为了保留这些保护。
+
+各动作对 NarraFork 版本有要求，不满足时会明确告知而不是抛裸 404：
+
+| 动作 | 要求 |
+|---|---|
+| `write` / `edit` | 已实测可用 |
+| `delete` / `mkdir` / `rename` | 需 NarraFork ≥ 0.9.16 |
 
 ### 危险反思强制显式选择
-
 NarraFork 的会话有个 `dangerReflectionOverride` 字段，控制 `reset` / `push` / 删除这类不可逆操作执行前是否强制模型先反思。服务端接受六种值：
 
 ```
