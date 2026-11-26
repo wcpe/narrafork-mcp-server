@@ -33,7 +33,7 @@ NarraFork 是一个本地运行的 AI 会话服务（Bun + Hono + SQLite）。�
 │                     ▼                        │
 │              mcp.ts（建 McpServer，多实例）    │
 │                     │                        │
-│                tools.ts（60 个工具）            │
+│                tools/（59 个工具，8 模块）      │
 │                     │                        │
 │              api.ts │ ws.ts                  │
 │            （HTTP） │ （WS）                  │
@@ -60,21 +60,61 @@ NarraFork 是一个本地运行的 AI 会话服务（Bun + Hono + SQLite）。�
 src/
 ├── cli.ts      1147 行  命令行入口：登录、状态、安装、子命令帮助、serve 分发
 ├── server.ts     43 行  stdio 模式入口（薄壳，只接 transport）
-├── http.ts      312 行  Streamable HTTP 模式：鉴权、会话、CORS、健康检查
+├── http.ts      313 行  Streamable HTTP 模式：鉴权、会话、CORS、健康检查
 ├── mcp.ts       132 行  McpServer 工厂：注册工具、生成 instructions
-├── tools.ts    2502 行  60 个工具的定义与实现
 ├── api.ts       108 行  统一 HTTP 出口（鉴权 / 写开关 / 错误归一）
 ├── ws.ts        216 行  WebSocket 订阅与事件收集
 ├── auth.ts      161 行  登录与两步验证
 ├── config.ts    578 行  配置加载、迁移、令牌寿命
 ├── tty.ts       103 行  终端交互（隐藏密码输入）
 ├── smoke.ts     157 行  冒烟测试（不需要网络）
-└── smoke-http.ts 278 行 HTTP 模式冒烟测试（28 项断言，自带服务）
+├── smoke-http.ts 278 行 HTTP 模式冒烟测试（28 项断言，自带服务）
+└── tools/              59 个工具，按领域分模块
+    ├── index.ts        87 行  聚合 defs、依次分派 handle
+    ├── types.ts       134 行  ToolDef/ToolResult、S() 与参数辅助
+    ├── shared.ts      120 行  跨模块共用：会话行、终态集合、事件压缩、等待循环
+    ├── session.ts     193 行  会话 CRUD 与生命周期控制（8 个）
+    ├── message.ts     190 行  发消息、订阅、取结果（5 个）
+    ├── agent.ts       417 行  子代理、状态、问答、fork（11 个）
+    ├── workspace.ts   322 行  工作区与侧边栏文件夹（12 个）
+    ├── repo.ts        242 行  git、浏览器、outline、会话内搜索（4 个）
+    ├── env.ts         448 行  连通性、模型、上下文、settings/fs/usage 等（15 个）
+    ├── catalog.ts     158 行  知识库、定时任务（2 个）
+    └── dispatch.ts    268 行  批量编排（2 个，含进程内状态）
 
 scripts/build.mjs        esbuild 打包，注入两个 skill 正文
 skills/narrafork-orchestrator/SKILL.md   编排指导（怎么用 nf_* 干活）
 skills/narrafork-mcp-cli/SKILL.md        部署与排障指导（怎么配、怎么查）
 ```
+
+### 为什么 tools 拆成目录而不是单个文件
+
+`tools.ts` 曾经是 2440 行的单文件，其中 `callTool` 是一个 59 个 case、约 1600 行的巨型 switch。改任何一个工具都要在两千多行里逐行定位，成本随工具数线性上升。现在最大的模块文件是 448 行。
+
+**只拆文件，不拆 npm 包。** 拆包会破坏单文件分发这个核心优势（`npx` 一拉就跑、不依赖 node_modules），而 MCP server 的用户不需要「只装一半工具」——工具开关已由 `--disable-tools` 提供，拆包只会增加多包版本协调的发布复杂度。
+
+### 模块的分派方式
+
+每个模块导出两样东西：
+
+```ts
+export const defs: ToolDef[]                        // 该模块的工具定义
+export const handle: ToolHandler                    // 返回 null 表示「不是我的工具」
+```
+
+`index.ts` 按顺序询问各模块，谁认领谁处理。这样新增工具不必维护中央映射表，也就不存在「表里漏一行导致工具静默失效」的可能。
+
+`handle` 内沿用拆分前的写法（直接引用 `cfg`），在 handler 开头解构一次 `ctx`，避免逐个改调用点。
+
+### 三层职责
+
+| 文件 | 负责 |
+|---|---|
+| `index.ts` | 聚合全部 `defs`；分派；**统一 try/catch 归一**（ApiError → `[CODE] message`，其它异常取 message） |
+| `<module>.ts` | 只处理自己那几个工具，参数取值与路径构造 |
+| `shared.ts` / `types.ts` | 公共实现与类型；不含任何具体工具 |
+
+**`index.ts` 那层 try/catch 不能省。** 少了它，缺必填参数的调用会从「返回 `isError` 结果」退化成「抛异常」——拆分时确实漏过一次，被测试当场拦住。
 
 ### 为什么 mcp.ts 是独立的一层
 
@@ -90,7 +130,8 @@ skills/narrafork-mcp-cli/SKILL.md        部署与排障指导（怎么配、怎
 | `server.ts` | stdio 模式装配 | 不含业务逻辑 |
 | `http.ts` | HTTP 鉴权、会话管理、传输细节 | 不知道有哪些工具 |
 | `mcp.ts` | 建 server、注册工具、instructions | 不含业务逻辑 |
-| `tools.ts` | 每个工具的参数与行为 | 不碰协议、不管鉴权 |
+| `tools/index.ts` | 聚合定义、分派调用、异常归一 | 不实现具体工具 |
+| `tools/<module>.ts` | 自己那几个工具的参数与行为 | 不碰协议、不管鉴权、不管异常归一 |
 | `api.ts` | 鉴权、写开关、超时、错误归一 | 不知道有哪些工具 |
 | `ws.ts` | 长连接订阅与事件缓冲 | 不解析业务语义 |
 
@@ -109,7 +150,9 @@ AI 应用
 server.ts          官方 SDK 校验参数（Zod）
   │ 校验失败 → 直接返回 -32602，不进入业务层
   ▼
-tools.ts callTool()  按 name 分派
+tools/index.ts callTool()  按 name 询问各模块
+  │  ├─ 无人认领 → 报未知工具
+  │  └─ 交接给 tools/<module>.ts 的 handle
   │
   ▼
 api.ts call()      ← 所有请求的唯一出口
@@ -121,7 +164,7 @@ api.ts call()      ← 所有请求的唯一出口
 NarraFork /api/*
   │
   ▼
-返回 JSON → tools.ts 组装 → server.ts 回包
+返回 JSON → 模块组装 → index.ts 归一异常 → server.ts 回包
 ```
 
 ### 3.2 为什么需要 WebSocket
@@ -190,7 +233,7 @@ POST /mcp
 
 ### 4.3 工具参数的写法
 
-`tools.ts` 里的 `S()` 辅助函数接收一份简短的 JSON Schema 描述，产出 Zod 对象：
+`tools/types.ts` 里的 `S()` 辅助函数接收一份简短的 JSON Schema 描述，产出 Zod 对象：
 
 ```ts
 inputSchema: S(
@@ -294,7 +337,7 @@ NarraFork 另有一套正式对外接口：**OAuth 2.0 + External API v1**（`/a
 
 ### 已知的接口依赖风险
 
-`tools.ts` 里有 70 处硬编码的 REST 路径，`ws.ts` 里另有独立的 URL、事件类型名和字段假设。NarraFork 内部接口一旦变更，这些会同时失效。这是当前架构最大的脆弱点，也是应当迁移到版本化 API 的根本原因。
+`tools/<module>.ts` 里共 70 处硬编码的 REST 路径，`ws.ts` 里另有独立的 URL、事件类型名和字段假设。NarraFork 内部接口一旦变更，这些会同时失效。这是当前架构最大的脆弱点，也是应当迁移到版本化 API 的根本原因。
 
 ---
 
@@ -346,7 +389,8 @@ MCP 工具只声明「有什么」，不解释编排策略。真正的编排知�
 
 ## 10. 修改代码前的检查清单
 
-- 改 `tools.ts` 的参数声明 → 跑 `pnpm run smoke`（会校验 schema 形态）
+- 新增工具 → 在对应模块加 `defs` 与 `case`，两边必须成对；跑 `pnpm run test` 会验证每个声明工具都能被认领
+- 改 `tools/<module>.ts` 的参数声明 → 跑 `pnpm run smoke`（会校验 schema 形态）
 - 改协议层 → 跑 `pnpm run smoke:http`（自带服务，验证握手与鉴权）
 - 改 `api.ts` → 注意它是唯一出口，写开关与鉴权都在这
 - 改 `http.ts` 的鉴权逻辑 → **必须**重跑 `smoke:http`，其中 5 项专测鉴权拦截
