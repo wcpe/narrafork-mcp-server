@@ -89,6 +89,13 @@ export interface Config {
 	 * 任意源码、配置、凭证文件。两者的爆炸半径不是一个量级，不该共用一个开关。
 	 */
 	allowFsWrite: boolean;
+	/**
+	 * 命令执行开关，独立于 allowFsWrite。
+	 *
+	 * 理由：文件写错可以回滚，命令执行可以 `rm -rf`。两者风险不是一个量级，
+	 * 不该共用一把闸。默认关闭。
+	 */
+	allowShell: boolean;
 	timeoutMs: number;
 	locale: "en" | "zh-CN";
 	/**
@@ -123,6 +130,7 @@ const DEFAULTS: Config = {
 	tokenFile: join(CONFIG_DIR, "token.txt"),
 	allowWrite: false,
 	allowFsWrite: false,
+	allowShell: false,
 	timeoutMs: 120_000,
 	locale: "zh-CN",
 	loggedInAt: 0,
@@ -343,6 +351,7 @@ function migrateLegacyIfNeeded(): string[] {
 					"NARRAFORK_TIMEOUT_MS",
 					"NARRAFORK_ALLOW_WRITE",
 					"NARRAFORK_ALLOW_FS_WRITE",
+					"NARRAFORK_ALLOW_SHELL",
 					"NARRAFORK_TOKEN",
 					"NARRAFORK_TOKEN_FILE",
 				].filter((k) => sl[k] !== undefined && sl[k] !== "");
@@ -452,6 +461,8 @@ export function loadConfig(): Config {
 	if (allow !== undefined) cfg.allowWrite = allow;
 	const allowFs = toBool(env.NARRAFORK_ALLOW_FS_WRITE);
 	if (allowFs !== undefined) cfg.allowFsWrite = allowFs;
+	const allowSh = toBool(env.NARRAFORK_ALLOW_SHELL);
+	if (allowSh !== undefined) cfg.allowShell = allowSh;
 	const timeout = Number(env.NARRAFORK_TIMEOUT_MS);
 	if (Number.isFinite(timeout) && timeout > 0) cfg.timeoutMs = timeout;
 	const httpPort = Number(env.NARRAFORK_HTTP_PORT);

@@ -193,10 +193,16 @@ try {
 		// 紧凑模式下核心能力通过聚合工具暴露
 		check("包含 nf_session", names.has("nf_session"));
 		check("包含 nf_env", names.has("nf_env"));
-		// 聚合工具名不该与内部工具重名，否则注册会互相覆盖
+		/*
+		 * 聚合工具名与内部工具重名会导致注册互相覆盖。nf_shell 是唯一的例外：
+		 * 它是本进程实现的新能力，不是对旧工具的聚合，两种模式下注册同一份实现。
+		 */
+		const sameNameAllowed = new Set(["nf_shell"]);
 		check(
 			"聚合工具名与内部工具不冲突",
-			AGGREGATES.every((a) => !TOOL_DEFS.some((d) => d.name === a.name)),
+			AGGREGATES.every(
+				(a) => sameNameAllowed.has(a.name) || !TOOL_DEFS.some((d) => d.name === a.name),
+			),
 		);
 		// 远程模式的关键约束：这两个工具必须被摘掉
 		for (const banned of REMOTE_DISABLED_TOOLS) {

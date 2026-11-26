@@ -31,6 +31,11 @@ describe("分组一致性", () => {
 		expect(uncovered).toEqual([]);
 	});
 
+	it("nf_shell 出现在帮助分组里", () => {
+		const covered = new Set(HELP_GROUPS.flatMap((g) => g.tools));
+		expect(covered.has("nf_shell")).toBe(true);
+	});
+
 	it("常见意图里的工具名也是真的", () => {
 		const names = new Set(TOOL_DEFS.map((t) => t.name));
 		const missing: string[] = [];

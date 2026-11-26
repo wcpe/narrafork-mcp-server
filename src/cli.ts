@@ -625,6 +625,7 @@ function doConfig(cfg: Config): number {
 				baseUrl: cfg.baseUrl,
 				allowWrite: cfg.allowWrite,
 				allowFsWrite: cfg.allowFsWrite,
+				allowShell: cfg.allowShell,
 				locale: cfg.locale,
 				timeoutMs: cfg.timeoutMs,
 				token: mask(resolveToken(cfg)),
@@ -645,7 +646,7 @@ function doConfig(cfg: Config): number {
 function doSet(key: string | undefined, value: string | undefined): number {
 	if (!key || value === undefined) {
 		console.error("用法：narrafork-mcp set <键> <值>");
-		console.error("可设置的键：baseUrl, allowWrite, allowFsWrite, locale, timeoutMs");
+		console.error("可设置的键：baseUrl, allowWrite, allowFsWrite, allowShell, locale, timeoutMs");
 		console.error("            httpPort, httpHost, httpPath, httpApiKey");
 		return 2;
 	}
@@ -685,6 +686,16 @@ function doSet(key: string | undefined, value: string | undefined): number {
 			console.log(on ? "写操作已允许。" : "写操作已禁用（只读）。");
 			if (on) {
 				console.log("注意：允许写意味着外部 AI 可以创建会话、发消息、执行终端与 git 操作。");
+			}
+			return 0;
+		}
+		case "allowShell": {
+			const on = ["1", "true", "yes", "on"].includes(value.toLowerCase());
+			saveConfig({ allowShell: on });
+			console.log(on ? "命令执行已允许。" : "命令执行已禁用。");
+			if (on) {
+				console.log("注意：允许在本机跑命令等于把 shell 交出去（受主目录限制，但不是沙箱）。");
+				console.log("它独立于 allowWrite 与 allowFsWrite——文件写错可回滚，命令可以 rm -rf。");
 			}
 			return 0;
 		}
@@ -764,7 +775,7 @@ function doSet(key: string | undefined, value: string | undefined): number {
 		}
 		default:
 			console.error(`不认识的键：${key}`);
-			console.error("可设置的键：baseUrl, allowWrite, allowFsWrite, locale, timeoutMs");
+			console.error("可设置的键：baseUrl, allowWrite, allowFsWrite, allowShell, locale, timeoutMs");
 			console.error("            httpPort, httpHost, httpPath, httpApiKey");
 			return 2;
 	}

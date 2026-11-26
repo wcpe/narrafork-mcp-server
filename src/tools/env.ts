@@ -4,6 +4,26 @@ import { login, mfaVerify } from "../auth.ts";
 import type { Config } from "../config.ts";
 import { globFiles, grepFiles } from "../filesearch.ts";
 import { buildHelp } from "../help.ts";
+import {
+	appendTo,
+	editFile,
+	listDir,
+	makeDir,
+	readRange,
+	readWhole,
+	removePath,
+	renamePath,
+	resolveUserPath,
+	statPath,
+	writeWhole,
+} from "../localfs.ts";
+import {
+	execCommand,
+	killProcess,
+	listBackground,
+	readProcessOutput,
+	startBackground,
+} from "../shell.ts";
 import { collectSystemInfo } from "../sysinfo.ts";
 import {
 	arr,
@@ -34,6 +54,232 @@ const FS_WRITE_VERSION_NOTES: Record<string, string> = {
 	rename: "rename 需要 NarraFork ≥ 0.9.16",
 	mkdir: "mkdir 需要 NarraFork ≥ 0.9.16",
 };
+
+/**
+ * nf_fs 的总入口。
+ *
+ * 两套语义刻意分开，不互相兜底：
+ *   - local*   → 本进程直接操作。快，不需要会话，但**没有快照**
+ *   - sess*    → 转发 NarraFork。受会话 cwd 约束，有快照可回溯
+ *
+ * 之所以不在同一 action 上"自动选路"：调用方需要明确知道自己牺牲了什么。
+ * 大改应该走会话（可回滚），轻量改走本机（快）。
+ */
+async function handleFs(action: string, args: Record<string, unknown>, cfg: Config) {
+	const path = optStr(args, "path");
+	const needPath = (): string => {
+		if (!path) throw new Error(`${action} 需要 path`);
+		return path;
+	};
+
+	// ── 本机直连 ────────────────────────────────────────────────
+	switch (action) {
+		case "list":
+			return ok(
+				await listDir(path ?? "~", {
+					showHidden: args["showHidden"] === true,
+					recursive: args["recursive"] === true,
+					maxEntries: optNum(args, "limit") ?? 500,
+				}),
+			);
+		case "read":
+			// maxBytes 而不是 limit：limit 在 grep/glob 里表示"条数"，
+			// 同一个名字表示字节上限会让调用方误以为读 200 行。
+			return ok(await readWhole(needPath(), optNum(args, "maxBytes") ?? 1024 * 1024));
+		case "readRange":
+			return ok(
+				await readRange(needPath(), optNum(args, "offset") ?? 0, optNum(args, "length") ?? 200),
+			);
+		case "stat":
+			return ok(await statPath(needPath()));
+		case "grep": {
+			const root = path ?? "~";
+			const r = await grepFiles({
+				root: resolveUserPath(root),
+				pattern: str(args, "pattern"),
+				literal: args["literal"] === true,
+				ignoreCase: args["ignoreCase"] === true,
+				extensions: arr(args, "extensions"),
+				limit: optNum(args, "limit") ?? 100,
+				contextLines: optNum(args, "contextLines"),
+				exclude: arr(args, "exclude"),
+			});
+			return ok({ root, ...r });
+		}
+		case "glob": {
+			const root = path ?? "~";
+			const r = await globFiles(
+				resolveUserPath(root),
+				str(args, "pattern"),
+				optNum(args, "limit") ?? 200,
+			);
+			return ok({ root, ...r });
+		}
+		case "write":
+		case "append":
+		case "edit":
+		case "delete":
+		case "mkdir":
+		case "rename": {
+			if (!cfg.allowFsWrite) {
+				return fail(
+					"文件写操作被禁用。运行 `narrafork-mcp set allowFsWrite true` 才允许改文件。" +
+						"注意它与 allowWrite 是两个独立开关：那个管 NarraFork 的数据，这个管磁盘上的文件。",
+				);
+			}
+			switch (action) {
+				case "write":
+					return ok(await writeWhole(needPath(), str(args, "content", false)));
+				case "append":
+					return ok(await appendTo(needPath(), str(args, "content", false)));
+				case "edit": {
+					/*
+					 * 支持两种写法：
+					 *  - 单条：oldString + newString
+					 *  - 批量：edits 数组，全部成功才落盘（MultiEdit 等价）
+					 */
+					const rawEdits = args["edits"];
+					if (Array.isArray(rawEdits) && rawEdits.length > 0) {
+						const edits = rawEdits.map((e, i) => {
+							const o = e as Record<string, unknown>;
+							if (typeof o.oldString !== "string" || typeof o.newString !== "string") {
+								throw new Error(`edits[${i}] 需要 oldString 与 newString`);
+							}
+							return {
+								oldString: o.oldString,
+								newString: o.newString,
+								replaceAll: o.replaceAll === true,
+							};
+						});
+						return ok(await editFile(needPath(), edits));
+					}
+					return ok(
+						await editFile(needPath(), [
+							{
+								oldString: str(args, "oldString"),
+								newString: str(args, "newString", false),
+								replaceAll: args["replaceAll"] === true,
+							},
+						]),
+					);
+				}
+				case "delete":
+					return ok(await removePath(needPath(), args["recursive"] === true));
+				case "mkdir":
+					return ok(await makeDir(needPath()));
+				case "rename": {
+					const to = str(args, "name");
+					return ok(await renamePath(needPath(), to));
+				}
+				default:
+					return fail(`未处理的写动作：${action}`);
+			}
+		}
+		default:
+			break;
+	}
+
+	// ── 会话级（转发 NarraFork）──────────────────────────────────
+	const SESSION_ACTIONS = [
+		"sessBrowse",
+		"sessPreview",
+		"sessWrite",
+		"sessEdit",
+		"sessDelete",
+		"sessMkdir",
+		"sessRename",
+		"download-ticket",
+	];
+	if (!SESSION_ACTIONS.includes(action)) {
+		return fail(
+			`不认识的 action：${action}。\n` +
+				`本机级：list | read | readRange | stat | grep | glob | write | append | edit | delete | mkdir | rename\n` +
+				`会话级：${SESSION_ACTIONS.join(" | ")}`,
+		);
+	}
+
+	switch (action) {
+		case "sessBrowse":
+			return ok(
+				await call(cfg, {
+					path: "/api/fs/browse",
+					query: {
+						path,
+						showHidden: args["showHidden"] ? "1" : undefined,
+						includeFiles: args["recursive"] ? "1" : undefined,
+					},
+				}),
+			);
+		case "sessPreview":
+			return ok(await call(cfg, { path: "/api/fs/preview", query: { path: needPath() } }));
+		case "download-ticket":
+			// 只取凭据，不代下载：远程客户端拿不到本机 cookie
+			return ok(
+				await call(cfg, {
+					method: "POST",
+					path: "/api/fs/download-ticket",
+					body: { path: needPath() },
+					write: true,
+				}),
+			);
+		case "sessWrite":
+			return await fsWriteActions("write", args, cfg);
+		case "sessEdit":
+			return await fsWriteActions("edit", args, cfg);
+		case "sessDelete":
+			return await fsWriteActions("delete", args, cfg);
+		case "sessMkdir":
+			return await fsWriteActions("mkdir", args, cfg);
+		case "sessRename":
+			return await fsWriteActions("rename", args, cfg);
+		default:
+			return fail(`未处理的会话动作：${action}`);
+	}
+}
+
+/** nf_shell 的总入口 */
+async function handleShell(action: string, args: Record<string, unknown>, cfg: Config) {
+	if (!cfg.allowShell) {
+		return fail(
+			"命令执行被禁用。运行 `narrafork-mcp set allowShell true` 才允许在本机跑命令。\n" +
+				"这个开关独立于 allowWrite 与 allowFsWrite：文件写错可以回滚，命令执行可以 rm -rf，风险不是一个量级。",
+		);
+	}
+
+	switch (action) {
+		case "exec": {
+			const r = await execCommand({
+				command: str(args, "command"),
+				args: arr(args, "args"),
+				cwd: optStr(args, "cwd"),
+				timeoutMs: optNum(args, "timeoutMs"),
+				shell: args["shell"] === true,
+				env: (args["env"] as Record<string, string> | undefined) ?? undefined,
+				maxBytes: optNum(args, "maxBytes"),
+			});
+			return ok(r);
+		}
+		case "bgStart": {
+			const r = await startBackground(
+				str(args, "command"),
+				arr(args, "args") ?? [],
+				optStr(args, "cwd"),
+			);
+			return ok({
+				...r,
+				next: `用 nf_shell({action:"bgOutput", pid:${r.pid}}) 回读输出，bgList 看全部`,
+			});
+		}
+		case "bgList":
+			return ok({ processes: listBackground() });
+		case "bgOutput":
+			return ok(await readProcessOutput(num(args, "pid"), optNum(args, "lines") ?? 100));
+		case "kill":
+			return ok(await killProcess(num(args, "pid"), args["force"] === true));
+		default:
+			return fail(`不认识的 action：${action}。可用：exec | bgStart | bgList | bgOutput | kill`);
+	}
+}
 
 /**
  * 文件写动作。
@@ -297,43 +543,79 @@ export const defs: ToolDef[] = [
 	{
 		name: "nf_fs",
 		description:
-			"读写 NarraFork 所在机器的文件系统。只读动作：browse 列目录、preview 看内容、" +
-			"download-ticket 取下载凭据、grep 搜内容、glob 按名找文件。" +
-			"写动作（需 allowFsWrite 开启）：write 覆盖写、edit 精确替换、delete 删文件、" +
-			"mkdir 建目录、rename 改名。写动作需要 narratorId —— NarraFork 用会话的 cwd " +
-			"界定可写范围，写到范围外会被拒绝。",
+			"文件操作，两套语义刻意分开。" +
+			"【local · MCP 本机直连，不需要会话】list 列目录 | read 读全文 | readRange 按行读 | " +
+			"grep 搜内容 | glob 按名找 | stat 元信息 | write 覆盖写 | append 追加 | " +
+			"edit 精确替换（支持 edits 批量原子应用）| delete 删 | mkdir 建目录 | rename 改名。" +
+			"限定在用户主目录内，且拒绝凭证类路径。" +
+			"【session · 走 NarraFork，需要 narratorId】sessBrowse 列目录 | sessPreview 预览 | " +
+			"sessWrite | sessEdit | sessDelete | sessMkdir | sessRename | download-ticket。" +
+			"会话级有快照可回溯，适合大改；本机级快但不留快照。" +
+			"local 写动作需 allowFsWrite；session 写动作同样需 allowFsWrite 且必须给 narratorId。",
 		inputSchema: S({
 			action: {
 				type: "string",
 				description:
-					"browse | preview | download-ticket | grep | glob | write | edit | delete | mkdir | rename",
+					"local: list | read | readRange | grep | glob | stat | write | append | edit | delete | mkdir | rename；" +
+					"session: sessBrowse | sessPreview | sessWrite | sessEdit | sessDelete | sessMkdir | sessRename | download-ticket",
 			},
-			path: {
-				type: "string",
-				description: "绝对路径。browse 省略时 Windows 返回盘符、其它系统返回主目录",
-			},
-			showHidden: { type: "boolean", description: "browse 时是否显示隐藏项" },
-			includeFiles: { type: "boolean", description: "browse 时是否连同文件一起列出（默认只列目录）" },
-			// grep / glob
-			pattern: { type: "string", description: "grep 的正则/字面量，或 glob 的文件名模式（如 *.ts）" },
-			literal: { type: "boolean", description: "grep 时把 pattern 当字面量而非正则" },
-			ignoreCase: { type: "boolean", description: "grep 时忽略大小写" },
+			path: { type: "string", description: "路径（本机级用 ~ 或绝对路径；会话级用绝对路径）" },
+			// local 读
+			showHidden: { type: "boolean", description: "list 时是否显示隐藏项" },
+			recursive: { type: "boolean", description: "list/delete 时是否递归" },
+			offset: { type: "number", description: "readRange 起始行（0 基）" },
+			length: { type: "number", description: "readRange 读多少行，默认 200" },
+			// 搜索
+			pattern: { type: "string", description: "grep 的正则/字面量，或 glob 的文件名模式" },
+			literal: { type: "boolean", description: "grep 按字面量而非正则" },
+			ignoreCase: { type: "boolean", description: "grep 忽略大小写" },
 			extensions: {
 				type: "array",
 				items: { type: "string" },
-				description: 'grep 时只搜这些扩展名，如 [".ts",".md"]',
+				description: 'grep 限定扩展名，如 [".ts"]',
 			},
-			limit: { type: "number", description: "grep/glob 最多返回条数（默认 grep 100、glob 200）" },
-			// 写动作
-			narratorId: {
-				type: "string",
-				description: "写动作必填：用哪个会话的 cwd 作为可写范围",
-			},
-			content: { type: "string", description: "write 的完整文件内容" },
+			contextLines: { type: "number", description: "grep 每个匹配前后带几行上下文（ripgrep 的 -C）" },
+			exclude: { type: "array", items: { type: "string" }, description: "grep 排除路径片段" },
+			limit: { type: "number", description: "grep/glob 最多返回条数" },
+			maxBytes: { type: "number", description: "read 的字节上限，默认 1MB" },
+			// 写
+			content: { type: "string", description: "write/append 的内容" },
 			oldString: { type: "string", description: "edit 时被替换的原文（须唯一）" },
 			newString: { type: "string", description: "edit 时的替换文本" },
-			name: { type: "string", description: "mkdir / rename 的新名字（不含路径分隔符）" },
-			overwrite: { type: "boolean", description: "write 时允许覆盖已存在文件" },
+			edits: {
+				type: "array",
+				items: { type: "string" },
+				description:
+					'edit 批量：每项形如 {"oldString":"...","newString":"...","replaceAll":false}，全部成功才落盘',
+			},
+			name: { type: "string", description: "mkdir/rename 的新名字或目标路径" },
+			// session 级
+			narratorId: {
+				type: "string",
+				description: "session 级动作必填：用哪个会话的 cwd 作为可写根",
+			},
+		}),
+	},
+	{
+		name: "nf_shell",
+		description:
+			"在本机执行命令与管理进程（需 allowShell 开启）。" +
+			"action=exec 同步跑一条命令并返回退出码与输出 | bgStart 后台启动长驻进程 | " +
+			"bgList 列出本服务拉起的后台进程 | bgOutput 回读某个后台进程的输出 | kill 结束进程。" +
+			"exec 默认不经 shell（更安全），需要管道/重定向时显式给 shell:true。" +
+			"工作目录限定在用户主目录内，有超时与输出上限。",
+		inputSchema: S({
+			action: { type: "string", description: "exec | bgStart | bgList | bgOutput | kill" },
+			command: { type: "string", description: "exec/bgStart 用：可执行文件名或 shell 命令" },
+			args: { type: "array", items: { type: "string" }, description: "exec/bgStart 用：参数数组" },
+			cwd: { type: "string", description: "工作目录；默认 ~，须在主目录内" },
+			timeoutMs: { type: "number", description: "exec 超时毫秒，默认 60000，上限 600000" },
+			shell: { type: "boolean", description: "exec 时经 /bin/sh -c 执行" },
+			env: { type: "object", description: "额外环境变量" },
+			maxBytes: { type: "number", description: "exec 输出上限字节，默认 262144" },
+			pid: { type: "number", description: "bgOutput/kill 用：目标进程" },
+			lines: { type: "number", description: "bgOutput 回读尾部行数，默认 100" },
+			force: { type: "boolean", description: "kill 时直接用 SIGKILL" },
 		}),
 	},
 	{
@@ -559,65 +841,10 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 			}
 		}
 		case "nf_fs": {
-			const action = optStr(args, "action") ?? "browse";
-			switch (action) {
-				case "browse":
-					return ok(
-						await call(cfg, {
-							path: "/api/fs/browse",
-							query: {
-								path: optStr(args, "path"),
-								showHidden: args["showHidden"] ? "1" : undefined,
-								includeFiles: args["includeFiles"] ? "1" : undefined,
-							},
-						}),
-					);
-				case "preview":
-					return ok(
-						await call(cfg, {
-							path: "/api/fs/preview",
-							query: { path: str(args, "path") },
-						}),
-					);
-				case "download-ticket":
-					// 只取凭据，不代下载：远程客户端拿不到本机 cookie
-					return ok(
-						await call(cfg, {
-							method: "POST",
-							path: "/api/fs/download-ticket",
-							body: { path: str(args, "path") },
-							write: true,
-						}),
-					);
-				case "grep": {
-					const root = optStr(args, "path") ?? process.cwd();
-					const r = await grepFiles({
-						root,
-						pattern: str(args, "pattern"),
-						literal: args["literal"] === true,
-						ignoreCase: args["ignoreCase"] === true,
-						extensions: arr(args, "extensions"),
-						limit: optNum(args, "limit") ?? 100,
-					});
-					return ok({ root, ...r });
-				}
-				case "glob": {
-					const root = optStr(args, "path") ?? process.cwd();
-					const r = await globFiles(root, str(args, "pattern"), optNum(args, "limit") ?? 200);
-					return ok({ root, ...r });
-				}
-				case "write":
-				case "edit":
-				case "delete":
-				case "mkdir":
-				case "rename": {
-					return await fsWriteActions(action, args, cfg);
-				}
-				default:
-					return fail(
-						`不认识的 action：${action}。可用：browse | preview | download-ticket | grep | glob | write | edit | delete | mkdir | rename`,
-					);
-			}
+			return await handleFs(optStr(args, "action") ?? "list", args, cfg);
+		}
+		case "nf_shell": {
+			return await handleShell(optStr(args, "action") ?? "exec", args, cfg);
 		}
 		case "nf_sysinfo": {
 			return ok(await collectSystemInfo());

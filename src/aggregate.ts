@@ -152,44 +152,91 @@ export const AGGREGATES: AggregateDef[] = [
 	{
 		name: "nf_files",
 		description:
-			"文件与 git。action=browse 列目录 | preview 看内容 | grep 搜内容 | glob 按名找 | " +
-			"write 覆盖写 | edit 精确替换 | delete 删文件 | mkdir 建目录 | rename 改名 | " +
-			"git 执行 git 操作。grep/glob 在本机执行，不消耗会话回合。写动作需 allowFsWrite。",
+			"文件操作，两套语义分开。" +
+			"【本机 · 不需要会话】list 列目录 | read 读全文 | readRange 按行读 | stat 元信息 | " +
+			"grep 搜内容（支持 contextLines）| glob 按名找 | write 覆盖写 | append 追加 | " +
+			"edit 精确替换（edits 支持批量原子应用）| delete | mkdir | rename。" +
+			"限定用户主目录内，拒绝凭证类路径。" +
+			"【会话级 · 需 narratorId】sessBrowse | sessPreview | sessWrite | sessEdit | sessDelete | " +
+			"sessMkdir | sessRename —— 有快照可回溯，适合大改。" +
+			"另有 git 执行 git 操作。本机写需 allowFsWrite。",
 		actions: {
-			browse: "nf_fs",
-			preview: "nf_fs",
-			download_ticket: "nf_fs",
+			list: "nf_fs",
+			read: "nf_fs",
+			readRange: "nf_fs",
+			stat: "nf_fs",
 			grep: "nf_fs",
 			glob: "nf_fs",
 			write: "nf_fs",
+			append: "nf_fs",
 			edit: "nf_fs",
 			delete: "nf_fs",
 			mkdir: "nf_fs",
 			rename: "nf_fs",
+			sessBrowse: "nf_fs",
+			sessPreview: "nf_fs",
+			sessWrite: "nf_fs",
+			sessEdit: "nf_fs",
+			sessDelete: "nf_fs",
+			sessMkdir: "nf_fs",
+			sessRename: "nf_fs",
+			download_ticket: "nf_fs",
 			git: "nf_git",
 		},
 		sharedProps: {
-			path: { type: "string", description: "绝对路径（多数 action 需要）" },
+			path: { type: "string", description: "路径；本机级可用 ~，会话级用绝对路径" },
 			pattern: { type: "string", description: "grep 的正则，或 glob 的文件名模式" },
-			content: { type: "string", description: "write 用：完整文件内容" },
+			content: { type: "string", description: "write/append 用" },
 			oldString: { type: "string", description: "edit 用：被替换的原文，须唯一" },
 			newString: { type: "string", description: "edit 用：替换文本" },
-			name: { type: "string", description: "mkdir/rename 用：新名字" },
-			narratorId: { type: "string", description: "写动作必填：用哪个会话的 cwd 界定可写范围" },
-			extensions: { type: "array", items: { type: "string" }, description: "grep 用：限定扩展名" },
-			literal: { type: "boolean", description: "grep 用：按字面量而非正则" },
+			edits: { type: "array", items: { type: "string" }, description: "edit 批量：全部成功才落盘" },
+			name: { type: "string", description: "mkdir/rename 用" },
+			narratorId: { type: "string", description: "会话级动作必填" },
+			extensions: { type: "array", items: { type: "string" }, description: "grep 用" },
+			exclude: { type: "array", items: { type: "string" }, description: "grep 用：排除路径片段" },
+			contextLines: { type: "number", description: "grep 用：上下文行数" },
+			literal: { type: "boolean", description: "grep 用" },
 			ignoreCase: { type: "boolean", description: "grep 用" },
-			showHidden: { type: "boolean", description: "browse 用" },
-			includeFiles: { type: "boolean", description: "browse 用" },
-			overwrite: { type: "boolean", description: "write 用" },
-			limit: { type: "number", description: "grep/glob 用" },
+			showHidden: { type: "boolean", description: "list 用" },
+			recursive: { type: "boolean", description: "list/delete 用" },
+			offset: { type: "number", description: "readRange 用" },
+			length: { type: "number", description: "readRange 用" },
+			limit: { type: "number", description: "grep/glob 用：最多返回条数" },
+			maxBytes: { type: "number", description: "read 用：字节上限，默认 1MB" },
 			action2: { type: "string", description: "git 用：status/diff/log/commit/push/reset 等" },
 			body: { type: "object", description: "git 用：该子操作的请求体" },
 		},
 		actionOptions: {
-			git: "id 必填（哪个会话的工作区），用 action2 指定 git 子操作——因为 action 已被外层占用",
-			write: "path + content + narratorId 必填",
-			edit: "path + oldString + newString + narratorId 必填；oldString 出现多处会拒绝",
+			git: "id 必填，子操作用 action2 指定",
+			edit: "path + oldString + newString；或 path + edits 数组做批量替换",
+			write: "path + content；本机级不需要 narratorId",
+		},
+	},
+	{
+		name: "nf_shell",
+		description:
+			"本机命令执行与进程管理（需 allowShell）。" +
+			"action=exec 同步跑命令（返回退出码与输出）| bgStart 后台启动长驻进程 | " +
+			"bgList 列出本服务拉起的进程 | bgOutput 回读某进程输出 | kill 结束进程。" +
+			"exec 默认不经 shell，需要管道/重定向时显式 shell:true。工作目录限定用户主目录内。",
+		actions: {
+			exec: "nf_shell",
+			bgStart: "nf_shell",
+			bgList: "nf_shell",
+			bgOutput: "nf_shell",
+			kill: "nf_shell",
+		},
+		sharedProps: {
+			command: { type: "string", description: "exec/bgStart 用：命令或可执行文件名" },
+			args: { type: "array", items: { type: "string" }, description: "exec/bgStart 用：参数数组" },
+			cwd: { type: "string", description: "工作目录，须在主目录内" },
+			timeoutMs: { type: "number", description: "exec 超时毫秒，默认 60000" },
+			shell: { type: "boolean", description: "exec 时经 /bin/sh -c" },
+			env: { type: "object", description: "额外环境变量" },
+			maxBytes: { type: "number", description: "输出上限字节，默认 262144" },
+			pid: { type: "number", description: "bgOutput/kill 用" },
+			lines: { type: "number", description: "bgOutput 尾部行数" },
+			force: { type: "boolean", description: "kill 用 SIGKILL" },
 		},
 	},
 	{

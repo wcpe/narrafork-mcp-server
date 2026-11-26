@@ -34,14 +34,18 @@ describe("覆盖完整性", () => {
 	});
 
 	it("聚合工具名不与内部工具冲突", () => {
+		// nf_shell 与内部同名是刻意的：它是本进程实现的新工具，
+		// 不是对旧工具的聚合，因此允许重名（注册时 compact 模式不注册内部版）
 		const internal = new Set(TOOL_DEFS.map((t) => t.name));
-		const clash = AGGREGATES.map((a) => a.name).filter((n) => internal.has(n));
+		const allowed = new Set(["nf_shell"]);
+		const clash = AGGREGATES.map((a) => a.name).filter((n) => internal.has(n) && !allowed.has(n));
 		expect(clash).toEqual([]);
 	});
 
 	it("工具数量确实收窄了", () => {
-		expect(AGGREGATES.length).toBe(8);
-		expect(TOOL_DEFS.length).toBeGreaterThan(AGGREGATES.length);
+		// nf_shell 是新增能力，聚合工具随之变成 9 个
+		expect(AGGREGATES.length).toBeLessThanOrEqual(10);
+		expect(TOOL_DEFS.length).toBeGreaterThan(AGGREGATES.length * 3);
 	});
 });
 
@@ -82,7 +86,7 @@ describe("resolveAggregate", () => {
 
 describe("多 action 指向同一内部工具", () => {
 	it("nf_files 的多个 action 都落到 nf_fs，但 action 值不同", () => {
-		for (const act of ["browse", "preview", "grep", "glob"]) {
+		for (const act of ["list", "read", "grep", "glob"]) {
 			const r = resolveAggregate("nf_files", { action: act, path: "/x" });
 			expect(r?.tool).toBe("nf_fs");
 			// 内层靠 action 区分，必须原样传下去

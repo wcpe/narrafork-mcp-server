@@ -97,7 +97,7 @@ export const HELP_GROUPS: HelpGroup[] = [
 	{
 		title: "文件",
 		purpose: "浏览、读、搜、写这台机器上的文件",
-		tools: ["nf_fs"],
+		tools: ["nf_fs", "nf_shell"],
 	},
 	{
 		title: "工程操作",

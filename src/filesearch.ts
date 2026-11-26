@@ -39,6 +39,8 @@ export interface GrepMatch {
 	line: number;
 	/** 匹配行的内容（已截断） */
 	text: string;
+	/** 上下文行（前后各 contextLines 行），按行号升序 */
+	context?: { line: number; text: string }[];
 }
 
 export interface GrepResult {
@@ -66,6 +68,12 @@ interface GrepOptions {
 	maxFiles?: number;
 	/** 每行最多保留多少字符 */
 	maxLineLength?: number;
+	/** 每个匹配前后各带多少行上下文（ripgrep 的 -C） */
+	contextLines?: number;
+	/** 单个文件最多贡献多少条匹配，避免一个巨型文件吃满全部额度 */
+	maxMatchesPerFile?: number;
+	/** 排除模式：路径命中任一字符串就跳过 */
+	exclude?: string[];
 }
 
 /** 看起来是二进制就跳过：含 NUL 字节的前 8KB 即判定 */
@@ -150,8 +158,10 @@ export async function grepFiles(opts: GrepOptions): Promise<GrepResult> {
 	const matches: GrepMatch[] = [];
 	let filesScanned = 0;
 	let truncated = filesTruncated;
+	const excluded = opts.exclude ?? [];
 
 	for (const f of files) {
+		if (excluded.length > 0 && excluded.some((x) => f.includes(x))) continue;
 		if (matches.length >= limit) {
 			truncated = true;
 			break;
@@ -165,18 +175,37 @@ export async function grepFiles(opts: GrepOptions): Promise<GrepResult> {
 		if (looksBinary(buf)) continue;
 		filesScanned++;
 		const lines = buf.toString("utf8").split(/\r?\n/);
+		const perFileLimit = opts.maxMatchesPerFile ?? 20;
+		let perFile = 0;
+		const ctx = Math.max(0, opts.contextLines ?? 0);
+
 		for (let i = 0; i < lines.length; i++) {
 			const line = lines[i] ?? "";
 			if (!re.test(line)) continue;
-			matches.push({
+			const entry: GrepMatch = {
 				path: displayPath(opts.root, f),
 				line: i + 1,
 				text: line.trim().slice(0, maxLineLength),
-			});
+			};
+			if (ctx > 0) {
+				const from = Math.max(0, i - ctx);
+				const to = Math.min(lines.length, i + ctx + 1);
+				entry.context = [];
+				for (let j = from; j < to; j++) {
+					if (j === i) continue;
+					entry.context.push({
+						line: j + 1,
+						text: (lines[j] ?? "").trim().slice(0, maxLineLength),
+					});
+				}
+			}
+			matches.push(entry);
+			perFile++;
 			if (matches.length >= limit) {
 				truncated = true;
 				break;
 			}
+			if (perFile >= perFileLimit) break;
 		}
 	}
 
