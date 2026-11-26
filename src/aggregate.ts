@@ -1,0 +1,353 @@
+import { TOOL_DEFS } from "./tools/index.ts";
+
+/**
+ * 聚合层：把 52 个精确工具收成 8 个按功能域划分的大工具。
+ *
+ * ## 为什么这么做
+ *
+ * 52 个工具序列化后约 30K 字符。很多客户端（Devin 之类）不会把它整体塞进
+ * 上下文，而是写到文件里让模型按需读——每用一个工具都要先读文件确认签名。
+ * 真正的成本不是字符数，是**工具槽位的数量**：一半工具只占 200-500 字符，
+ * 却各自占用一个需要被认识的条目。
+ *
+ * 收成 8 个以后，调用方扫一眼就能记住全部能力边界，不必再"探索"。
+ *
+ * ## 权衡（必须如实告知）
+ *
+ * - 参数变宽：一个工具十几个可选参数，每个只对某几个 action 有效
+ * - schema 校验变弱：原来 nf_create 缺 title 会被 Zod 当场拦下，
+ *   现在要到 handler 里才报错
+ *
+ * 因此每个 action 的必填参数都在 handler 里显式校验，错误信息指出
+ * "哪个 action 缺哪个参数"，而不是笼统地说参数非法。
+ *
+ * ## 不重写实现
+ *
+ * 聚合层只做分派：把 (聚合工具, action) 翻译成内部工具名，再调用原有的
+ * handle。原有 52 个工具的实现逻辑一行不动——那些路径构造是逐个调过的，
+ * 重写一遍只会引入新 bug。
+ */
+
+/** 聚合后的 8 个工具 */ export interface AggregateDef {
+	name: string;
+	description: string;
+	/** action → 内部工具名 */
+	actions: Record<string, string>;
+	/** 该聚合工具共享的参数（action 之外的），用于生成 schema */
+	sharedProps: Record<string, { type: string; description?: string; items?: { type: string } }>;
+	/** 每个 action 额外需要的参数说明，仅用于文档展示 */
+	actionOptions?: Record<string, string>;
+}
+
+/**
+ * 8 个功能域。
+ *
+ * 划分依据是「调用方脑子里想的是什么」，不是「源码在哪个文件」。
+ * 想的是"让它干活"，就该在 nf_session 里找，而不是在 session.ts 里找。
+ */
+export const AGGREGATES: AggregateDef[] = [
+	{
+		name: "nf_session",
+		description:
+			"会话与消息。action=create 建会话 | send 发任务 | say 发消息并等回复 | " +
+			"stop 打断 | continue 继续 | retry 重试 | get 查详情 | list 列会话 | " +
+			"set_model 换模型 | set_permission 换权限模式 | reflection 设危险反思级别 | " +
+			"fork 分叉 | fork_messages 按消息分叉。",
+		actions: {
+			create: "nf_create",
+			send: "nf_send",
+			say: "nf_say",
+			stop: "nf_stop",
+			continue: "nf_continue",
+			retry: "nf_retry",
+			get: "nf_get",
+			list: "nf_list",
+			set_model: "nf_set_model",
+			set_permission: "nf_set_permission",
+			reflection: "nf_reflection",
+			fork: "nf_fork",
+			fork_messages: "nf_fork_messages",
+		},
+		sharedProps: {
+			id: { type: "string", description: "会话 id（多数 action 需要）" },
+			title: { type: "string", description: "create/fork 用：会话标题" },
+			message: { type: "string", description: "send/say 用：消息正文" },
+			model: { type: "string", description: "set_model 用，或 create 时指定模型" },
+			permissionMode: { type: "string", description: "set_permission 用；create 时可带" },
+			dangerReflection: {
+				type: "string",
+				description: "reflection 用，必填：light | standard | strict（不接受 inherit/off）",
+			},
+			queueMode: { type: "string", description: "send 用：tool | turn | interrupt" },
+			systemPrompt: { type: "string", description: "create 用" },
+			deviceId: { type: "string", description: "create 用：在哪个设备上执行" },
+			contextProjectId: { type: "string", description: "create 用：绑定项目" },
+			forkMessageUuid: { type: "string", description: "fork 用" },
+			forkMessageId: { type: "string", description: "fork 用" },
+			messageIds: { type: "array", items: { type: "string" }, description: "fork_messages 用" },
+			limit: { type: "number", description: "list 用" },
+		},
+		actionOptions: {
+			reflection: "必须显式给 dangerReflection，不接受 inherit/off",
+			create: "title 必填；建出来的会话危险反思自动为 light",
+			send: "id + message 必填",
+		},
+	},
+	{
+		name: "nf_monitor",
+		description:
+			"看状态与结果。action=status 轻量查进度 | state 完整状态 | wait_idle 等它空闲 | " +
+			"watch 订阅一段时间收推送 | messages 读消息 | search 在单会话历史搜 | " +
+			"search_all 跨会话全局搜 | tool_call 看某次工具调用 | subagents 列子代理 | " +
+			"questions 列出待答项 | question 看选项 | answer 作答 | question_dismiss 忽略。",
+		actions: {
+			status: "nf_status",
+			state: "nf_state",
+			wait_idle: "nf_wait_idle",
+			watch: "nf_watch",
+			messages: "nf_messages",
+			search: "nf_search",
+			search_all: "nf_search_all",
+			tool_call: "nf_tool_call",
+			subagents: "nf_subagents",
+			questions: "nf_questions",
+			question: "nf_question",
+			answer: "nf_answer",
+			question_dismiss: "nf_question_dismiss",
+		},
+		sharedProps: {
+			id: { type: "string", description: "会话 id；questions 不传则跨全部会话列" },
+			query: { type: "string", description: "search / search_all 用：搜索词" },
+			questionId: { type: "string", description: "question/answer/dismiss 用" },
+			answers: { type: "object", description: "answer 用：{问题键: 答案文本}" },
+			seconds: { type: "number", description: "watch/say 用：等多少秒" },
+			timeout_seconds: { type: "number", description: "wait_idle 用" },
+			types: { type: "array", items: { type: "string" }, description: "watch 用：要收的事件类型" },
+			limit: { type: "number", description: "search/messages 用" },
+			parentId: { type: "string", description: "subagents 用：父会话 id" },
+			toolUseId: { type: "string", description: "tool_call 用" },
+		},
+		actionOptions: {
+			search_all: "不需要 id，传 query 即可",
+			questions: "不传 id 时跨全部会话列出待答项——这是查「哪些会话卡住了」的正确方式",
+		},
+	},
+	{
+		name: "nf_batch",
+		description:
+			"并行编排。action=dispatch 一次把多条任务派给多个会话（立即返回 dispatchId）| " +
+			"collect 汇总各会话进度与结论。一次只能推进一件事的客户端必须用这个，否则会退化成串行等待。",
+		actions: { dispatch: "nf_dispatch", collect: "nf_collect" },
+		sharedProps: {
+			tasks: {
+				type: "array",
+				items: { type: "string" },
+				description:
+					'dispatch 用：任务数组，每项形如 {"title":"...","message":"..."} 或 {"id":"已有会话","message":"..."}',
+			},
+			dispatchId: { type: "string", description: "collect 用：dispatch 返回的 id" },
+			waitSeconds: { type: "number", description: "collect 用：在时限内轮询到全部结束" },
+		},
+	},
+	{
+		name: "nf_files",
+		description:
+			"文件与 git。action=browse 列目录 | preview 看内容 | grep 搜内容 | glob 按名找 | " +
+			"write 覆盖写 | edit 精确替换 | delete 删文件 | mkdir 建目录 | rename 改名 | " +
+			"git 执行 git 操作。grep/glob 在本机执行，不消耗会话回合。写动作需 allowFsWrite。",
+		actions: {
+			browse: "nf_fs",
+			preview: "nf_fs",
+			download_ticket: "nf_fs",
+			grep: "nf_fs",
+			glob: "nf_fs",
+			write: "nf_fs",
+			edit: "nf_fs",
+			delete: "nf_fs",
+			mkdir: "nf_fs",
+			rename: "nf_fs",
+			git: "nf_git",
+		},
+		sharedProps: {
+			path: { type: "string", description: "绝对路径（多数 action 需要）" },
+			pattern: { type: "string", description: "grep 的正则，或 glob 的文件名模式" },
+			content: { type: "string", description: "write 用：完整文件内容" },
+			oldString: { type: "string", description: "edit 用：被替换的原文，须唯一" },
+			newString: { type: "string", description: "edit 用：替换文本" },
+			name: { type: "string", description: "mkdir/rename 用：新名字" },
+			narratorId: { type: "string", description: "写动作必填：用哪个会话的 cwd 界定可写范围" },
+			extensions: { type: "array", items: { type: "string" }, description: "grep 用：限定扩展名" },
+			literal: { type: "boolean", description: "grep 用：按字面量而非正则" },
+			ignoreCase: { type: "boolean", description: "grep 用" },
+			showHidden: { type: "boolean", description: "browse 用" },
+			includeFiles: { type: "boolean", description: "browse 用" },
+			overwrite: { type: "boolean", description: "write 用" },
+			limit: { type: "number", description: "grep/glob 用" },
+			action2: { type: "string", description: "git 用：status/diff/log/commit/push/reset 等" },
+			body: { type: "object", description: "git 用：该子操作的请求体" },
+		},
+		actionOptions: {
+			git: "id 必填（哪个会话的工作区），用 action2 指定 git 子操作——因为 action 已被外层占用",
+			write: "path + content + narratorId 必填",
+			edit: "path + oldString + newString + narratorId 必填；oldString 出现多处会拒绝",
+		},
+	},
+	{
+		name: "nf_ui",
+		description:
+			"界面布局。action=workspace 管理工作区 | folder 管理侧边栏文件夹 | " +
+			"browser 浏览器会话 | outline 大纲 | context 上下文明细。这些只影响界面，不影响执行。",
+		actions: {
+			workspace: "nf_workspace",
+			folder: "nf_folder",
+			browser: "nf_browser",
+			outline: "nf_outline",
+			context: "nf_context",
+		},
+		sharedProps: {
+			id: { type: "string", description: "目标 id（会话/工作区/文件夹，视 action 而定）" },
+			action2: {
+				type: "string",
+				description:
+					"内层子操作：workspace 用 list/get/create/...，folder 用 list/create/...，browser 用 list/screenshot/...",
+			},
+			title: { type: "string" },
+			detail: { type: "boolean", description: "workspace list 用" },
+			sessionId: { type: "string", description: "browser 用" },
+			workspaceId: { type: "string" },
+			narratorId: { type: "string" },
+			panelId: { type: "string" },
+			folderId: { type: "string" },
+			sourceKey: { type: "string" },
+			targetKey: { type: "string" },
+		},
+	},
+	{
+		name: "nf_env",
+		description:
+			"环境与元信息（全部只读）。action=sysinfo 探本机 | ping 探活 | whoami | " +
+			"settings 读配置 | models 列模型 | projects 列项目 | devices 列设备 | " +
+			"usage 用量花费 | notifications 通知 | prompts 提示词库 | " +
+			"reasoning_effort 改推理强度。",
+		actions: {
+			sysinfo: "nf_sysinfo",
+			ping: "nf_ping",
+			whoami: "nf_whoami",
+			settings: "nf_settings",
+			models: "nf_models",
+			projects: "nf_projects",
+			devices: "nf_devices",
+			usage: "nf_usage",
+			notifications: "nf_notifications",
+			prompts: "nf_prompts",
+			reasoning_effort: "nf_reasoning_effort",
+		},
+		sharedProps: {
+			action2: {
+				type: "string",
+				description:
+					"内层子操作：settings 用 overview/runtime/providers，usage 用 stats/balances，notifications 用 list/unread-count",
+			},
+			id: { type: "string", description: "reasoning_effort 用：会话 id" },
+			model: { type: "string", description: "settings 用：context-thresholds 时指定模型" },
+			effort: { type: "string", description: "reasoning_effort 用" },
+			limit: { type: "number" },
+		},
+	},
+	{
+		name: "nf_admin",
+		description:
+			"登录、知识库、定时任务、帮助。action=help 看能力地图 | login 登录 | " +
+			"mfa_verify 补验证码 | knowledge 查知识库 | schedule 定时任务与例程。" +
+			"远程 HTTP 模式下 login/mfa_verify 被禁用。",
+		actions: {
+			help: "nf_help",
+			login: "nf_login",
+			mfa_verify: "nf_mfa_verify",
+			knowledge: "nf_knowledge",
+			schedule: "nf_schedule",
+		},
+		sharedProps: {
+			topic: { type: "string", description: "help 用：工具名/分组名/关键词；省略给全景" },
+			action2: {
+				type: "string",
+				description:
+					"内层子操作：knowledge 用 list-collections/search/tags 等，schedule 用 list-tasks/toggle-task 等",
+			},
+			id: { type: "string" },
+			query: { type: "string", description: "knowledge search 用" },
+			username: { type: "string", description: "login 用" },
+			password: { type: "string", description: "login 用（远程模式禁用）" },
+			code: { type: "string", description: "mfa_verify 用" },
+			limit: { type: "number" },
+		},
+	},
+	{
+		name: "nf_agent",
+		description:
+			"子代理模型控制。action=set_subagent_model 限制子代理可用模型 | " +
+			"set_subagent_model 之外的能力在 nf_session 里。",
+		actions: { set_subagent_model: "nf_set_subagent_model" },
+		sharedProps: {
+			id: { type: "string", description: "子代理会话 id" },
+			model: { type: "string", description: "要限制到的模型" },
+		},
+	},
+];
+
+/** 聚合工具名集合，用于注册时判断 */
+export const AGGREGATE_NAMES = new Set(AGGREGATES.map((a) => a.name));
+
+/**
+ * 判断某个内部工具自己是否用 `action` 字段区分子操作。
+ *
+ * 不写死名单，而是看它的 inputSchema 里有没有 action 属性——这样新增
+ * action 式工具时自动生效，不会因为漏改名单而静默出错。
+ */
+function consumesAction(tool: string): boolean {
+	const def = TOOL_DEFS.find((t) => t.name === tool);
+	if (!def) return false;
+	const shape = (def.inputSchema as unknown as { shape?: Record<string, unknown> }).shape;
+	return !!shape && Object.hasOwn(shape, "action");
+}
+
+/**
+ * 解析一次聚合调用：把 (聚合工具, action) 还原成内部工具调用。
+ *
+ * 返回 null 表示这个 action 不认识，调用方应回一个列出可用 action 的错误。
+ */
+export function resolveAggregate(
+	name: string,
+	args: Record<string, unknown>,
+): { tool: string; args: Record<string, unknown> } | null {
+	const def = AGGREGATES.find((a) => a.name === name);
+	if (!def) return null;
+
+	const action = typeof args.action === "string" ? args.action : "";
+	const target = def.actions[action];
+	if (!target) return null;
+
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(args)) {
+		if (k === "action") continue;
+		// action2 是给内层工具用的子操作名，还原成它原本的字段名
+		if (k === "action2") {
+			out.action = v;
+			continue;
+		}
+		out[k] = v;
+	}
+
+	/*
+	 * 内层工具自己也吃 action 时，把外层的 action 透传下去。
+	 *
+	 * 典型是 nf_files：它的 browse/grep/glob 都落到 nf_fs，而 nf_fs 正是用
+	 * action 区分这几件事。若在这里把外层 action 消费掉，内层就收到一个
+	 * 没有 action 的调用，会走它自己的默认值（browse）——于是 grep 静默
+	 * 变成列目录。这类错误不会报错，只会给出错误的结果，必须显式处理。
+	 */
+	if (out.action === undefined && consumesAction(target)) {
+		out.action = action;
+	}
+	return { tool: target, args: out };
+}

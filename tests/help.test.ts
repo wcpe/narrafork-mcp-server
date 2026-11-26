@@ -46,29 +46,45 @@ describe("分组一致性", () => {
 });
 
 describe("buildHelp", () => {
-	it("不传 topic 时给全景，含分组与意图", () => {
+	it("不传 topic 时给全景：8 个聚合工具 + 意图", () => {
 		const out = buildHelp();
 		expect(out).toContain("常见意图");
-		expect(out).toContain("工具分组");
-		expect(out).toContain("nf_dispatch");
+		// 聚合模式下说的是 8 个大工具，而不是 52 个精确工具
+		expect(out).toContain("nf_session");
+		expect(out).toContain("nf_batch");
+		expect(out).toContain("nf_files");
+		// 意图里仍应出现具体做法
 		expect(out).toContain("nf_sysinfo");
 	});
 
-	it("全景输出明显短于完整工具目录", () => {
-		// 这正是它存在的意义：如果它和全量目录差不多长，就没有省下任何东西
-		const full = JSON.stringify(
-			TOOL_DEFS.map((t) => ({ n: t.name, d: t.description })),
-			null,
-			2,
-		);
+	it("全景输出是完整目录（含 schema）的 10% 以内", () => {
+		/*
+		 * 基准取「含 inputSchema 的完整目录」，因为那才是 tools/list 的真实体积；
+		 * 只算 name+description 会低估一半以上，阈值随之失真。
+		 *
+		 * 实测约 6.6%（1702 / 25919）。阈值放到 10% 留一点余量，
+		 * 同时保证一旦有人把内部工具全罗列进来，这条立刻失败。
+		 */
+		let full = 0;
+		for (const t of TOOL_DEFS) {
+			const s = t.inputSchema as unknown as { toJSONSchema?: () => unknown };
+			const schema = s.toJSONSchema?.() ?? {};
+			full += JSON.stringify({ name: t.name, description: t.description, schema }).length;
+		}
 		const out = buildHelp();
-		expect(out.length).toBeLessThan(full.length * 0.5);
+		expect(out.length).toBeLessThan(full * 0.1);
 	});
 
-	it("传工具名时给出该工具的完整描述", () => {
+	it("传聚合工具名时给出它的 action 表", () => {
+		const out = buildHelp("nf_session");
+		expect(out).toContain("nf_session");
+		expect(out).toContain("create");
+		expect(out).toContain("reflection");
+	});
+
+	it("传内部工具名时仍给完整签名（便于精确查）", () => {
 		const out = buildHelp("nf_fs");
 		expect(out).toContain("nf_fs");
-		// nf_fs 的描述里提到 grep，说明拿到的是真实描述而非占位
 		expect(out).toContain("grep");
 	});
 
@@ -78,9 +94,11 @@ describe("buildHelp", () => {
 		expect(out).toContain(groupTitle);
 	});
 
-	it("传任意关键词时给出模糊匹配结果", () => {
+	it("传关键词时给出匹配的 action", () => {
 		const out = buildHelp("dispatch");
-		expect(out).toContain("nf_dispatch");
+		// dispatch 现在是 nf_batch 的一个 action
+		expect(out).toContain("nf_batch");
+		expect(out).toContain("dispatch");
 	});
 
 	it("完全找不到时给出可操作的下一步", () => {

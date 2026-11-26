@@ -21,14 +21,18 @@ function log(...parts: unknown[]): void {
 	);
 }
 
-const server = createMcpServer({ cfg });
+// stdio 也支持 --profile：由 CLI 传下来，未指定时用 compact
+const profileFlag = process.argv.includes("--profile=full")
+	? ("full" as const)
+	: ("compact" as const);
+const server = createMcpServer({ cfg, profile: profileFlag });
 const transport = new StdioServerTransport();
 
 await server.connect(transport);
 
 const hasToken = resolveToken(cfg) !== "";
 log(
-	`启动：模式=stdio baseUrl=${cfg.baseUrl} 工具=${enabledToolCount({ cfg })} 写=${cfg.allowWrite ? "开" : "关"} 令牌=${hasToken ? "已配置" : "缺失"}`,
+	`启动：模式=stdio baseUrl=${cfg.baseUrl} 工具=${enabledToolCount({ cfg, profile: profileFlag })} 写=${cfg.allowWrite ? "开" : "关"} 令牌=${hasToken ? "已配置" : "缺失"}`,
 );
 if (!hasToken) {
 	log("警告：没有登录令牌，任何调用都会返回 NO_TOKEN。先运行 `narrafork-mcp login`。");

@@ -1130,6 +1130,10 @@ async function doServeHttp(fromStart = false): Promise<number> {
 	const corsOrigins = multiFlag("cors");
 	const maxBodyBytes = Number(flag("max-body") ?? "0");
 	const enableJsonResponse = process.argv.slice(3).includes("--json-response");
+	// 默认 compact：8 个聚合工具，调用方一眼能扫完。full 保留全部精确工具。
+	const profile = process.argv.slice(3).includes("--profile=full")
+		? ("full" as const)
+		: ("compact" as const);
 
 	const { url, toolCount, close } = await startHttpServer({
 		cfg,
@@ -1141,6 +1145,7 @@ async function doServeHttp(fromStart = false): Promise<number> {
 		corsOrigins,
 		maxBodyBytes: Number.isFinite(maxBodyBytes) ? maxBodyBytes : 0,
 		enableJsonResponse,
+		profile,
 		log: (...parts: unknown[]) => {
 			console.error(`[narrafork-mcp] ${parts.map((p) => String(p)).join(" ")}`);
 		},

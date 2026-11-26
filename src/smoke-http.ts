@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGGREGATES } from "./aggregate.ts";
 import { type Config, testConfig } from "./config.ts";
 import { startHttpServer } from "./http.ts";
 import { REMOTE_DISABLED_TOOLS } from "./mcp.ts";
@@ -118,17 +119,18 @@ const handle = await startHttpServer({
 });
 check("服务已监听", handle.url.includes("127.0.0.1"), handle.url);
 /**
- * 只断言「远程模式比 stdio 少两个」，不写死具体数字。
+ * 断言紧凑模式下暴露的工具数。
  *
- * 之前这里写的是 48，工具集每扩一批就失效一次，而失败信息只显示
- * "工具数是 57"——看起来像功能坏了，实际只是常量过期。
- * 两条被禁用的工具（nf_login / nf_mfa_verify）才是真正要守的不变量。
+ * 基准从 AGGREGATES 推导而不是写死数字——之前写死过 48，工具集一变就
+ * 失效，失败信息看起来像功能坏了，实际只是常量过期。
+ *
+ * 远程模式与 stdio 在紧凑模式下暴露同一批聚合工具，所以数量相同；
+ * `nf_banned` 那类逐个禁用仍然单独断言。
  */
-const stdioToolCount = TOOL_DEFS.length;
-const expectedRemote = stdioToolCount - 2;
+const expectedCompact = AGGREGATES.length;
 check(
-	`远程模式工具数 = stdio 数减 2（${stdioToolCount}-2=${expectedRemote}）`,
-	handle.toolCount === expectedRemote,
+	`紧凑模式工具数 = 聚合工具数（${expectedCompact}）`,
+	handle.toolCount === expectedCompact,
 	String(handle.toolCount),
 );
 
@@ -185,11 +187,17 @@ try {
 			name: string;
 		}[];
 		check("tools/list 返回 200", r.status === 200, String(r.status));
-		check("工具数量与注册数一致", tools.length === expectedRemote, String(tools.length));
+		check("工具数量与注册数一致", tools.length === expectedCompact, String(tools.length));
 
 		const names = new Set(tools.map((t) => t.name));
-		check("包含核心工具 nf_ping", names.has("nf_ping"));
-		check("包含 nf_list", names.has("nf_list"));
+		// 紧凑模式下核心能力通过聚合工具暴露
+		check("包含 nf_session", names.has("nf_session"));
+		check("包含 nf_env", names.has("nf_env"));
+		// 聚合工具名不该与内部工具重名，否则注册会互相覆盖
+		check(
+			"聚合工具名与内部工具不冲突",
+			AGGREGATES.every((a) => !TOOL_DEFS.some((d) => d.name === a.name)),
+		);
 		// 远程模式的关键约束：这两个工具必须被摘掉
 		for (const banned of REMOTE_DISABLED_TOOLS) {
 			check(`远程模式已禁用 ${banned}`, !names.has(banned), "仍然出现在工具列表里");
@@ -198,17 +206,41 @@ try {
 
 	console.log("\n[4] tools/call 往返");
 	{
+		// 紧凑模式下用聚合入口：nf_env 的 ping 动作等价于原来的 nf_ping
 		const r = await rpc(
 			base,
-			{ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "nf_ping", arguments: {} } },
+			{
+				jsonrpc: "2.0",
+				id: 3,
+				method: "tools/call",
+				params: { name: "nf_env", arguments: { action: "ping" } },
+			},
 			{ apiKey: API_KEY, sessionId },
 		);
 		check("tools/call 返回 200", r.status === 200, `status=${r.status} raw=${r.raw.slice(0, 200)}`);
 		const result = r.body?.result as { content?: { type: string; text: string }[] } | undefined;
 		const text = result?.content?.[0]?.text ?? "";
 		check("调用返回了文本内容", text.length > 0, text.slice(0, 120));
-		// baseUrl 不可达，因此 nf_ping 应当返回业务错误而不是把进程打挂
+		// baseUrl 不可达，因此 ping 应当返回业务错误而不是把进程打挂
 		check("不可达时返回业务错误而非崩溃", /错误|CONNECT|fetch|ECONN/i.test(text), text.slice(0, 160));
+
+		// 非法的 action 要被清晰拒绝，而不是静默走默认分支
+		const badAction = await rpc(
+			base,
+			{
+				jsonrpc: "2.0",
+				id: 31,
+				method: "tools/call",
+				params: { name: "nf_env", arguments: { action: "bogus" } },
+			},
+			{ apiKey: API_KEY, sessionId },
+		);
+		const badText = JSON.stringify(badAction.body ?? {});
+		check(
+			"非法 action 被拒并列出可用值",
+			/bogus/.test(badText) && /sysinfo|ping/.test(badText),
+			badText.slice(0, 200),
+		);
 
 		// 被禁用的工具即使被显式调用也不该成功
 		const banned = await rpc(
@@ -253,7 +285,7 @@ try {
 			{ apiKey: API_KEY, sessionId: second.sessionId },
 		);
 		const secondTools = ((secondList.body?.result as { tools?: unknown[] })?.tools ?? []).length;
-		check("第二个会话工具列表正常", secondTools === expectedRemote, String(secondTools));
+		check("第二个会话工具列表正常", secondTools === expectedCompact, String(secondTools));
 
 		// 原会话仍然可用，说明两个会话没有互相破坏
 		const firstAgain = await rpc(

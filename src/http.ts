@@ -27,6 +27,8 @@ export interface HttpServeOptions {
 	apiKeys: string[];
 	/** 额外禁用的工具名 */
 	disabledTools?: readonly string[];
+	/** 工具暴露粒度：compact（8 个聚合，默认）或 full（全部精确工具） */
+	profile?: "compact" | "full";
 	/** 允许的 CORS 来源；空数组表示不加 CORS 头 */
 	corsOrigins: string[];
 	/** 单次请求体的最大字节数，默认 4MB */
@@ -164,6 +166,7 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 			cfg,
 			remote: true,
 			disabledTools: opts.disabledTools,
+			profile: opts.profile,
 		});
 		const transport = new StreamableHTTPServerTransport({
 			sessionIdGenerator: () => randomUUID(),
@@ -305,7 +308,12 @@ export async function startHttpServer(opts: HttpServeOptions): Promise<StartHttp
 	return {
 		server,
 		url,
-		toolCount: enabledToolCount({ cfg: opts.cfg, remote: true, disabledTools: opts.disabledTools }),
+		toolCount: enabledToolCount({
+			cfg: opts.cfg,
+			remote: true,
+			disabledTools: opts.disabledTools,
+			profile: opts.profile,
+		}),
 		close: async () => {
 			await new Promise<void>((resolve) => server.close(() => resolve()));
 		},

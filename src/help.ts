@@ -1,3 +1,4 @@
+import { AGGREGATES } from "./aggregate.ts";
 import { TOOL_DEFS } from "./tools/index.ts";
 
 /**
@@ -181,11 +182,16 @@ export const HELP_RECIPES: HelpRecipe[] = [
 /** 生成 nf_help 的文本输出 */
 export function buildHelp(topic?: string): string {
 	const lines: string[] = [];
-	const allNames = new Set(TOOL_DEFS.map((t) => t.name));
 
-	// topic 为空：给全景
+	// topic 为空：给全景。聚合模式下先说 8 个大工具，再说意图。
 	if (!topic) {
-		lines.push(`共 ${TOOL_DEFS.length} 个工具，分 ${HELP_GROUPS.length} 组。`);
+		lines.push(`当前暴露 ${AGGREGATES.length} 个工具，每个用 action 分派子操作。`);
+		lines.push("");
+		lines.push("## 工具与它们的 action");
+		for (const a of AGGREGATES) {
+			lines.push(`${a.name}`);
+			lines.push(`  ${Object.keys(a.actions).join(" · ")}`);
+		}
 		lines.push("");
 		lines.push("## 常见意图 → 该做什么");
 		for (const r of HELP_RECIPES) {
@@ -193,18 +199,33 @@ export function buildHelp(topic?: string): string {
 			lines.push(`  ${r.steps}`);
 		}
 		lines.push("");
-		lines.push("## 工具分组（完整清单）");
-		for (const g of HELP_GROUPS) {
-			const present = g.tools.filter((t) => allNames.has(t));
-			lines.push(`${g.title} —— ${g.purpose}`);
-			lines.push(`  ${present.join(" · ")}`);
-		}
-		lines.push("");
-		lines.push('想看某个工具的完整参数：nf_help({topic:"工具名"})');
+		lines.push(
+			'查看某个工具或 action 的细节：nf_help 或 nf_admin({action:"help", topic:"nf_session"})',
+		);
 		return lines.join("\n");
 	}
 
-	// topic 是工具名：给完整签名
+	// topic 命中聚合工具名：给它的 action 表与共享参数
+	const agg = AGGREGATES.find((a) => a.name === topic);
+	if (agg) {
+		lines.push(`${agg.name}`);
+		lines.push("");
+		lines.push(agg.description);
+		lines.push("");
+		lines.push("action 一览：");
+		for (const [act, target] of Object.entries(agg.actions)) {
+			const hint = agg.actionOptions?.[act];
+			lines.push(`  ${act.padEnd(18)} → ${target}${hint ? `（${hint}）` : ""}`);
+		}
+		lines.push("");
+		lines.push("可用参数：");
+		for (const [k, v] of Object.entries(agg.sharedProps)) {
+			lines.push(`  ${k.padEnd(18)} ${v.description ?? ""}`);
+		}
+		return lines.join("\n");
+	}
+
+	// topic 命中内部工具名：给完整签名（保留原有能力，便于按需要精确查）
 	const def = TOOL_DEFS.find((t) => t.name === topic);
 	if (def) {
 		lines.push(`${def.name}`);
@@ -213,7 +234,6 @@ export function buildHelp(topic?: string): string {
 		lines.push("");
 		lines.push("参数 schema（JSON Schema）：");
 		try {
-			// Zod 对象自带 toJSONSchema，SDK 也是这么转的
 			const schema = (def.inputSchema as unknown as { toJSONSchema?: () => unknown }).toJSONSchema?.();
 			lines.push(JSON.stringify(schema ?? {}, null, 2));
 		} catch {
@@ -236,13 +256,26 @@ export function buildHelp(topic?: string): string {
 		return lines.join("\n");
 	}
 
-	// 兜底：按关键词模糊找
+	// 兜底：按关键词模糊找（聚合工具名 + 内部工具名都参与匹配）
 	const q = topic.toLowerCase();
+	const aggHits = AGGREGATES.filter(
+		(a) => a.name.includes(q) || Object.keys(a.actions).some((k) => k.includes(q)),
+	);
+	if (aggHits.length > 0) {
+		lines.push(`没找到名为「${topic}」的工具，但以下聚合工具的 action 匹配：`);
+		lines.push("");
+		for (const a of aggHits) {
+			const acts = Object.keys(a.actions).filter((k) => k.includes(q));
+			lines.push(`${a.name} → ${acts.join(" · ")}`);
+		}
+		return lines.join("\n");
+	}
+
 	const hits = TOOL_DEFS.filter(
 		(t) => t.name.includes(q) || t.description.toLowerCase().includes(q),
 	);
 	if (hits.length > 0) {
-		lines.push(`没找到名为「${topic}」的工具或分组，但以下 ${hits.length} 个工具匹配关键词：`);
+		lines.push(`没找到名为「${topic}」的工具或分组，但以下 ${hits.length} 个内部工具匹配关键词：`);
 		lines.push("");
 		for (const t of hits.slice(0, 15)) {
 			lines.push(`${t.name} —— ${t.description.slice(0, 100)}`);
@@ -251,5 +284,5 @@ export function buildHelp(topic?: string): string {
 		return lines.join("\n");
 	}
 
-	return `没找到「${topic}」。\n\n先调 nf_help()（不传 topic）看全部工具分组与常见意图，再用 nf_help({topic:"分组名"}) 缩小范围。`;
+	return `没找到「${topic}」。\n\n先调 nf_help（不传 topic）看全部工具与常见意图，再缩小范围。`;
 }

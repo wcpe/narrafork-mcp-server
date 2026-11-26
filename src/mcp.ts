@@ -1,4 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { AGGREGATES, resolveAggregate } from "./aggregate.ts";
 import { type Config, resolveToken, tokenLifetime } from "./config.ts";
 import { callTool, TOOL_DEFS } from "./tools/index.ts";
 
@@ -34,6 +36,16 @@ export interface CreateServerOptions {
 	disabledTools?: readonly string[];
 	/** 是否为远程（HTTP）模式：影响 instructions 文案与默认禁用项 */
 	remote?: boolean;
+	/**
+	 * 工具暴露粒度。
+	 *
+	 * `compact`（默认）只注册 8 个按功能域聚合的工具，调用方扫一眼就能记住全部能力；
+	 * `full` 注册全部精确工具，参数校验最严但目录很重。
+	 *
+	 * 之所以默认 compact：工具槽位的数量才是真实成本。52 个工具里一半只占
+	 * 200-500 字符，却各自需要一个条目才能被认识。
+	 */
+	profile?: "compact" | "full";
 }
 
 /**
@@ -96,24 +108,88 @@ export function createMcpServer(opts: CreateServerOptions): McpServer {
 	/*
 	 * 注册工具。
 	 *
-	 * 工具的 inputSchema 已经是 Zod 对象（见 tools.ts 的 S），SDK 会据此
-	 * 生成 tools/list 需要的 JSON Schema，并在 tools/call 时先做一次校验。
-	 * 校验失败时 SDK 自行返回协议级错误，因此这里的 handler 只需处理业务异常。
+	 * 两种粒度：
+	 *  - compact（默认）：只注册 8 个聚合工具，每个靠 action 分派到内部工具。
+	 *    聚合层只做翻译，不重写实现——原有 52 个工具的路径构造是逐个调过的。
+	 *  - full：注册全部精确工具，参数校验由 Zod 在协议层完成。
+	 *
+	 * 被禁用的工具在两套逻辑下都不出现：tools/list 里看不到，调用会走
+	 * SDK 的"工具不存在"。
 	 */
-	for (const def of TOOL_DEFS) {
-		// 被禁用的工具干脆不注册：tools/list 里看不到，调用会走 SDK 的"工具不存在"
-		if (disabled.has(def.name)) continue;
+	const profile = opts.profile ?? "compact";
+
+	if (profile === "full") {
+		for (const def of TOOL_DEFS) {
+			if (disabled.has(def.name)) continue;
+
+			server.registerTool(
+				def.name,
+				{
+					description: def.description,
+					inputSchema: def.inputSchema,
+					...(def.annotations ? { annotations: def.annotations as Record<string, unknown> } : {}),
+				},
+				async (args: Record<string, unknown>) => {
+					const result = await callTool(def.name, args, { cfg });
+					return result as { content: { type: "text"; text: string }[]; isError?: boolean };
+				},
+			);
+		}
+		return server;
+	}
+
+	for (const agg of AGGREGATES) {
+		// 聚合工具整体被禁用时跳过
+		if (disabled.has(agg.name)) continue;
+
+		// 聚合工具的 schema：action 枚举 + 共享参数，全部可选（必填性在 handler 里校验）
+		const shape: Record<string, z.ZodType> = {
+			action: z.string().describe(`动作，可用：${Object.keys(agg.actions).join(" | ")}`),
+		};
+		for (const [k, prop] of Object.entries(agg.sharedProps)) {
+			let f: z.ZodType;
+			if (prop.type === "string") f = z.string();
+			else if (prop.type === "number") f = z.number();
+			else if (prop.type === "boolean") f = z.boolean();
+			else if (prop.type === "array") f = z.array(z.string());
+			else f = z.record(z.string(), z.unknown());
+			if (prop.description) f = f.describe(prop.description);
+			shape[k] = f.optional();
+		}
 
 		server.registerTool(
-			def.name,
+			agg.name,
 			{
-				description: def.description,
-				inputSchema: def.inputSchema,
-				...(def.annotations ? { annotations: def.annotations as Record<string, unknown> } : {}),
+				description: agg.description,
+				inputSchema: z.object(shape),
 			},
 			async (args: Record<string, unknown>) => {
-				const result = await callTool(def.name, args, { cfg });
-				// callTool 返回的形态与 CallToolResult 一致，直接透传
+				const resolved = resolveAggregate(agg.name, args);
+				if (!resolved) {
+					const action = typeof args.action === "string" ? args.action : "(缺失)";
+					return {
+						content: [
+							{
+								type: "text" as const,
+								text: `错误：不认识的 ${agg.name} action：${action}。可用：${Object.keys(agg.actions).join(" | ")}`,
+							},
+						],
+						isError: true,
+					};
+				}
+				// 内层工具被单独禁用时也要拦住，否则聚合层成了绕过禁用的后门
+				if (disabled.has(resolved.tool)) {
+					return {
+						content: [
+							{
+								type: "text" as const,
+								text: `错误：${agg.name}.${String(args.action)} 对应的工具 ${resolved.tool} 已被禁用。`,
+							},
+						],
+						isError: true,
+					};
+				}
+				const result = await callTool(resolved.tool, resolved.args, { cfg });
 				return result as { content: { type: "text"; text: string }[]; isError?: boolean };
 			},
 		);
@@ -128,5 +204,8 @@ export function enabledToolCount(opts: CreateServerOptions): number {
 		...(opts.remote ? REMOTE_DISABLED_TOOLS : []),
 		...(opts.disabledTools ?? []),
 	]);
+	if ((opts.profile ?? "compact") === "compact") {
+		return AGGREGATES.filter((a) => !disabled.has(a.name)).length;
+	}
 	return TOOL_DEFS.filter((d) => !disabled.has(d.name)).length;
 }
