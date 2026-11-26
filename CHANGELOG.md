@@ -14,6 +14,25 @@
 
 ### 新增
 
+- **Streamable HTTP 模式**：`serve --http` 让 ChatGPT / Devin 等云上 web 客户端也能接入
+  - 云上应用拿不到本机 `127.0.0.1`，也无法 fork 子进程，只能连公网 HTTPS 端点
+  - 强制 Bearer 鉴权，无密钥拒绝启动；密钥短于 16 字符同样拒绝
+  - 令牌比较用 `timingSafeEqual`，避免用响应时间缩小搜索空间
+  - 每会话独立 `McpServer` 实例（SDK 一个实例只能绑一个 transport）
+  - 会话空闲超时自动回收；`initialize` 失败立即清理，不留垃圾会话
+  - `/healthz` 免鉴权，供隧道存活探测
+  - 参数：`--port` / `--host` / `--path` / `--api-key` / `--disable-tools` / `--cors` / `--max-body` / `--json-response`
+  - 密钥也可用 `NARRAFORK_HTTP_API_KEY`（逗号分隔多个），便于 systemd / docker 部署时不落盘
+- **`src/mcp.ts`：McpServer 工厂**：把「建 server + 注册工具 + 生成 instructions」抽出，供 stdio 与 HTTP 两种入口复用
+  - 远程模式自动禁用 `nf_login` / `nf_mfa_verify`：多客户端共享进程时，让任何客户端在线登录等于允许它把服务端令牌覆盖成自己账号
+  - 远程模式 instructions 提示长任务改用 `nf_status` / `nf_messages` 轮询，因为 `nf_wait_idle` / `nf_watch` 经隧道易被中间层超时切断
+- **`narrafork-mcp-cli` skill**：教 agent 理解 CLI 机制——两种运行形态、凭证与进程分离、命令分组、HTTP 模式参数、五步排障顺序、安全边界
+  - `install` 现在装两个 skill（编排 + CLI），两者职责不同、缺一不可
+- **子命令级帮助**：`help <命令>` 与 `<命令> --help` 两种写法等价，覆盖 10 个命令
+  - 帮助不只列参数，还解释设计理由（为什么无密钥拒绝启动、为什么禁用登录工具）
+  - 未知命令明确报错并列出可用命令
+- **`smoke:http` 冒烟测试**：28 项断言，自带服务、随机端口、不依赖真实 NarraFork
+  - 覆盖鉴权拦截、initialize/tools/list/tools/call 往返、会话隔离与过期处理、路径与方法校验
 - **`install` 子命令**：把 skill 安装到 Claude Code / Cursor / Codex / VS Code 的 skills 目录
   - 默认只装 skill，不碰用户已有的 MCP 配置（改全局配置风险高）
   - 加 `--mcp` 才合并 MCP 配置，写入前先备份原文件为 `.bak-<时间戳>`
@@ -43,10 +62,15 @@
 - **`nf_projects` / `nf_devices` 改用会话接口**
   - 原实现调用 `/api/external/v1/*`，该接口要求 OAuth token，会话令牌必然被拒
   - 改为 `/api/projects` 和 `/api/devices`，普通用户可正常使用，且自动按用户隔离
-- 移除 `src/mcp.ts`（手写分帧代码，改用 SDK 后无引用）
+- 移除手写的 JSON-RPC 分帧代码（原 `src/mcp.ts`），改用 SDK 后无引用
+  - 注意：本版新增的 `src/mcp.ts` 是**同名不同物**，内容为 McpServer 工厂，与这个已删除的手写分帧模块无关
+- **`server.ts` 变薄**：工具注册移入新建的 `src/mcp.ts`，本文件只负责 stdio 装配
+- **构建脚本支持多 skill**：每个 skill 一个独立 define 常量（而非 map，避免键名拼错只在运行时才炸）；缺任何一个 skill 文件都直接构建失败
 
 ### 修复
 
+- **`serve --help` 会误启动服务**：`--help` 被吞掉，实际启动了 stdio 服务并挂住等 stdin，用户只看到一个卡住的进程
+  - 现在子命令帮助在任何实际动作之前拦下
 - **失效符号链接导致安装失败**：`~/.claude/skills` 若是指向不存在目录的符号链接，`mkdir` 只会报 `ENOENT` 且不提真正原因
   - 现在写入前先诊断，明确指出版链接目标并给出三种解决办法
   - 有效符号链接仍能正常穿透写入

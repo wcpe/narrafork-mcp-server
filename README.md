@@ -16,7 +16,32 @@
 
 一共 50 个工具，全部以 `nf_` 开头。
 
-**分工是：** 本包提供「能力」，`narrafork-orchestrator` skill 提供「怎么用」。两者一起安装效果最好。
+**分工是：** 本包提供「能力」，两个 skill 提供「怎么用」——`narrafork-orchestrator` 讲编排，`narrafork-mcp-cli` 讲部署与排障。一起安装效果最好。
+
+## 两种运行形态
+
+这是理解本项目的前提：它有两种形态，服务于两类完全不同的客户端。
+
+```text
+本地客户端（Claude Code / Cursor / Codex / VS Code）
+        │  stdio：客户端 fork 子进程，换行分隔 JSON-RPC
+        ▼
+   narrafork-mcp serve  ──────┐
+                              │
+云上客户端（ChatGPT / Devin）  │  HTTP + WS
+        │  HTTPS               │
+        ▼                     ▼
+   隧道（cloudflared/ngrok）   NarraFork 127.0.0.1:3000
+        │
+   narrafork-mcp serve --http ┘
+```
+
+| | stdio | HTTP |
+|---|---|---|
+| 命令 | `narrafork-mcp serve` | `narrafork-mcp serve --http` |
+| 适用 | 能 fork 子进程的本地应用 | 云上 web 应用 |
+| 鉴权 | 靠进程边界 | **必须**配访问密钥 |
+| 工具数 | 50 | 48（登录类工具被禁用） |
 
 ## 安装
 
@@ -67,6 +92,15 @@ narrafork-mcp install cursor --mcp
 
 写入前会先备份原配置为 `.bak-<时间戳>`。如果原配置文件不是合法 JSON，命令会中止而不是覆盖。
 
+### 会装哪两个 skill
+
+| skill | 解决的问题 |
+|---|---|
+| `narrafork-orchestrator` | 怎么用 `nf_*` 工具派活、盯状态、验收结果 |
+| `narrafork-mcp-cli` | 怎么部署、配置、排障（本文讲的那套机制） |
+
+两者职责不同、缺一不可：只装前者时，agent 会用工具但不知道 HTTP 模式怎么开、令牌为什么过期。
+
 ### 关于启动方式
 
 `install` 默认在配置里写本地命令：
@@ -85,6 +119,87 @@ narrafork-mcp install cursor --npx
 
 > 注意：`@latest` 会强制查询 npm registry。包未发布时它直接返回 404，即使本地已 link 也不会生效。
 
+## 接到云上客户端（ChatGPT / Devin）
+
+ChatGPT、Devin 这类跑在别人云上的应用拿不到你的 `127.0.0.1`，也没法 fork 子进程。它们只能连一个**公网可达的 HTTPS 端点**，所以要用 HTTP 模式。
+
+### 1. 生成访问密钥
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+### 2. 启动服务
+
+```bash
+narrafork-mcp serve --http --port 8787 --api-key <上面生成的密钥>
+```
+
+启动后打印：
+
+```text
+MCP Streamable HTTP 已启动
+  监听      127.0.0.1:8787
+  端点      http://127.0.0.1:8787/mcp
+  健康检查  http://127.0.0.1:8787/healthz
+  工具      48 个
+```
+
+### 3. 挂隧道暴露出去
+
+HTTP 模式要求 HTTPS，最省事的办法是隧道：
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:8787
+```
+
+它会给你一个 `https://xxx.trycloudflare.com` 地址。客户端填 `https://xxx.trycloudflare.com/mcp`，请求头带 `Authorization: Bearer <密钥>`。
+
+> 免登录的临时隧道每次重启换一个新地址，而客户端是手填 URL 的，重启一次就得回去改一次。要固定地址需要用 named tunnel（需域名托管在 Cloudflare）。
+
+### 参数
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--port` | `8787` | 监听端口 |
+| `--host` | `127.0.0.1` | 监听地址；有隧道时保持默认即可 |
+| `--path` | `/mcp` | MCP 端点路径 |
+| `--api-key` | **必填** | 可重复传多个；也可用 `NARRAFORK_HTTP_API_KEY`（逗号分隔） |
+| `--disable-tools` | 无 | 额外禁用工具，可重复 |
+| `--cors` | 无 | 允许的来源，可重复；`*` 表示全部 |
+| `--max-body` | 4 MB | 请求体上限 |
+| `--json-response` | 否 | 用 JSON 替代 SSE 返回，便于简单客户端 |
+
+### 为什么必须配密钥
+
+这个服务背后挂着 `nf_terminal`（执行终端命令）和 `nf_git`。无鉴权暴露到公网，等于把你的 shell 交出去。
+
+因此**没有密钥时服务拒绝启动**，密钥短于 16 字符同样拒绝。这不是可关闭的保护。
+
+### 远程模式的三个自动行为
+
+1. **`nf_login` / `nf_mfa_verify` 被禁用**
+   HTTP 是多客户端共享一个进程，让任何客户端在线登录等于允许它把服务端令牌覆盖成自己账号的。令牌应在部署时预置：
+
+   ```bash
+   NARRAFORK_TOKEN=nfs_xxx narrafork-mcp serve --http --api-key <密钥>
+   ```
+
+2. **`instructions` 提示改用轮询**
+   `nf_wait_idle` / `nf_watch` 同步等长任务，经隧道容易被中间层超时切断，因此提示模型改用 `nf_status` / `nf_messages` 轮询。
+
+3. **`/healthz` 免鉴权**
+   隧道存活探测通常不带令牌。MCP 端点本身始终需要密钥。
+
+### 只想给只读能力
+
+```bash
+narrafork-mcp serve --http --api-key <密钥> \
+  --disable-tools nf_terminal --disable-tools nf_git
+```
+
+配合 `allowWrite=false`（默认值），远程方就只能读。
+
 ## 常用命令
 
 ```bash
@@ -96,6 +211,15 @@ narrafork-mcp set allowWrite true      # 允许写操作（默认只读）
 narrafork-mcp tools             # 列出全部工具
 narrafork-mcp logout            # 清除本地令牌并吊销服务端会话
 ```
+
+每个命令都有详细帮助，两种写法等价：
+
+```bash
+narrafork-mcp help serve
+narrafork-mcp serve --help
+```
+
+帮助里会解释设计的**原因**，而不只是罗列参数。例如 `serve` 的说明会讲清为什么没有密钥时拒绝启动、远程模式为什么禁用登录工具。
 
 ## 令牌生命周期
 
@@ -149,17 +273,21 @@ narrafork-mcp set allowWrite true
 - **密码只用于换取令牌。** 密码不会保存到磁盘，也不会进入配置文件或环境变量。要清掉登录状态用 `narrafork-mcp logout`。
 - **令牌存在本机。** POSIX 系统上文件权限为 `0600`。
 - **写开关粒度粗。** `allowWrite` 是全局布尔值，打开后所有写操作一起放行，无法只开放部分能力。
+- **HTTP 模式另需访问密钥。** 没有密钥拒绝启动。但要注意这是**应用层鉴权**，不是沙箱：密钥泄露就等于失守。公网部署时至少用长随机密钥，并用 `--disable-tools` 摘掉不需要的危险工具。
 
 ## 开发
 
 ```bash
-pnpm run build     # 打包成单文件 bin/narrafork-mcp.mjs
-pnpm run smoke     # 跑冒烟测试（29 项）
-pnpm run serve     # 直接从源码以 MCP stdio 运行
+pnpm run build        # 打包成单文件 bin/narrafork-mcp.mjs
+pnpm run smoke        # 冒烟测试（29 项，不依赖网络）
+pnpm run smoke:http   # HTTP 模式冒烟测试（28 项，自带服务，随机端口）
+pnpm run test         # 单元测试
+pnpm run check        # typecheck + lint + test
+pnpm run serve        # 直接从源码以 MCP stdio 运行
 pnpm run cli -- --help   # 从源码跑 CLI
 ```
 
-改动 `skills/` 下的内容后必须重新 `pnpm run build`——skill 正文在构建时被 inline 进产物。
+改动 `skills/` 下的内容后必须重新 `pnpm run build`——skill 正文在构建时被 inline 进产物。`smoke:http` 不需要真实 NarraFork，它把 baseUrl 指向不可达地址，验证的是协议层与鉴权，不是业务逻辑。
 
 架构说明见 [ARCHITECTURE.md](ARCHITECTURE.md)，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 

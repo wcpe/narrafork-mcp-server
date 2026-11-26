@@ -13,25 +13,34 @@
 NarraFork 是一个本地运行的 AI 会话服务（Bun + Hono + SQLite）。这个包不是 NarraFork 的一部分，而是一个**外部进程**：它站在 AI 应用和 NarraFork 之间，把 NarraFork 的 HTTP/WS 接口翻译成 MCP 工具。
 
 ```text
-┌──────────────────────┐
-│  AI 应用（消费者）    │   Cursor / Claude Code / Codex / VS Code
-│  想操作 NarraFork     │
-└──────────┬───────────┘
-           │  MCP 协议（stdio，换行分隔 JSON-RPC）
-           │  由客户端按配置拉起本进程
-           ▼
-┌──────────────────────────────────────────┐
-│  narrafork-mcp（本包，独立进程）           │
-│                                          │
-│  cli.ts ──► server.ts ──► tools.ts       │
-│             （协议层）    （50 个工具）    │
-│                              │           │
-│                       api.ts │ ws.ts     │
-│                    （HTTP）  │ （WS）     │
-└──────────────────────────────┼───────────┘
-           │                   │
-           │ Bearer 令牌        │ ?token=xxx
-           ▼                   ▼
+┌──────────────────────┐              ┌──────────────────────┐
+│  AI 应用（本地）      │              │  AI 应用（云上）      │
+│  Cursor / Claude Code │              │  ChatGPT / Devin     │
+└──────────┬───────────┘              └──────────┬───────────┘
+           │  MCP 协议（stdio）                    │  HTTPS
+           │  由客户端按配置拉起本进程              │  Streamable HTTP
+           │                                      ▼
+           │                          ┌──────────────────────┐
+           │                          │ 隧道 cloudflared/ngrok│
+           │                          └──────────┬───────────┘
+           ▼                                     │
+┌──────────────────────────────────────────────┐ │
+│  narrafork-mcp（本包，独立进程）               │ │
+│                                              │ │
+│  cli.ts ──► server.ts（stdio）  ◄────────────┘ │
+│         └─► http.ts（HTTP 模式）                │
+│                     │                        │
+│                     ▼                        │
+│              mcp.ts（建 McpServer，多实例）    │
+│                     │                        │
+│                tools.ts（50 个工具）           │
+│                     │                        │
+│              api.ts │ ws.ts                  │
+│            （HTTP） │ （WS）                  │
+└──────────────────────┼───────────────────────┘
+           │           │
+           │ Bearer    │ ?token=xxx
+           ▼           ▼
 ┌──────────────────────────────────────────┐
 │  NarraFork 服务（用户自己运行）            │
 │  /api/*  REST        /ws/narrator  WS     │
@@ -49,26 +58,38 @@ NarraFork 是一个本地运行的 AI 会话服务（Bun + Hono + SQLite）。�
 
 ```text
 src/
-├── cli.ts       751 行  命令行入口：登录、状态、安装、serve
-├── server.ts     99 行  MCP 协议层（官方 SDK）
+├── cli.ts       ~1000 行 命令行入口：登录、状态、安装、子命令帮助、serve 分发
+├── server.ts     ~50 行  stdio 模式入口（薄壳，只接 transport）
+├── http.ts      ~290 行  Streamable HTTP 模式：鉴权、会话、CORS、健康检查
+├── mcp.ts       ~120 行  McpServer 工厂：注册工具、生成 instructions
 ├── tools.ts    1862 行  50 个工具的定义与实现
 ├── api.ts       108 行  统一 HTTP 出口（鉴权 / 写开关 / 错误归一）
 ├── ws.ts        217 行  WebSocket 订阅与事件收集
 ├── auth.ts      155 行  登录与两步验证
 ├── config.ts    541 行  配置加载、迁移、令牌寿命
 ├── tty.ts       103 行  终端交互（隐藏密码输入）
-└── smoke.ts     147 行  冒烟测试（29 项断言）
+├── smoke.ts     147 行  冒烟测试（29 项断言，不需要网络）
+└── smoke-http.ts 240 行 HTTP 模式冒烟测试（28 项断言，自带服务）
 
-scripts/build.mjs        esbuild 打包，注入 skill 正文
-skills/narrafork-orchestrator/SKILL.md   给 AI 应用的行为指导
+scripts/build.mjs        esbuild 打包，注入两个 skill 正文
+skills/narrafork-orchestrator/SKILL.md   编排指导（怎么用 nf_* 干活）
+skills/narrafork-mcp-cli/SKILL.md        部署与排障指导（怎么配、怎么查）
 ```
+
+### 为什么 mcp.ts 是独立的一层
+
+`McpServer` 一个实例只能绑定一个 transport。stdio 模式下全进程只要一个，但 HTTP 模式下每个会话各自需要一个——共用会串消息。
+
+因此「建 server + 注册工具 + 生成 instructions」被抽成 `createMcpServer()` 工厂，`server.ts` 和 `http.ts` 都从这里取。这是 HTTP 改造引入的唯一结构性变化。
 
 ### 职责边界
 
 | 模块 | 负责 | 不负责 |
 |---|---|---|
-| `cli.ts` | 人与本地凭证、安装 skill | 不谈 MCP 协议 |
-| `server.ts` | MCP 协议协商、工具注册 | 不含业务逻辑 |
+| `cli.ts` | 人与本地凭证、安装 skill、子命令帮助 | 不谈 MCP 协议 |
+| `server.ts` | stdio 模式装配 | 不含业务逻辑 |
+| `http.ts` | HTTP 鉴权、会话管理、传输细节 | 不知道有哪些工具 |
+| `mcp.ts` | 建 server、注册工具、instructions | 不含业务逻辑 |
 | `tools.ts` | 每个工具的参数与行为 | 不碰协议、不管鉴权 |
 | `api.ts` | 鉴权、写开关、超时、错误归一 | 不知道有哪些工具 |
 | `ws.ts` | 长连接订阅与事件缓冲 | 不解析业务语义 |
@@ -121,13 +142,53 @@ NarraFork 的内部 REST **没有消息历史接口**（`GET /:id/messages` 不�
 使用官方 SDK `@modelcontextprotocol/sdk`，而非手写 JSON-RPC。
 
 ```text
-McpServer + StdioServerTransport
-  ├─ 分帧、协议版本协商（2025-11-25 起支持）
-  ├─ 生命周期、错误码、JSON-RPC 校验
-  └─ 工具 schema 由 Zod 自动生成 JSON Schema
+createMcpServer()（mcp.ts）
+  └─ McpServer
+       ├─ 分帧、协议版本协商、生命周期、错误码、JSON-RPC 校验
+       ├─ 工具 schema 由 Zod 自动生成 JSON Schema
+       │
+       ├─► StdioServerTransport       （server.ts）
+       └─► StreamableHTTPServerTransport（http.ts，每会话一个）
 ```
 
-### 工具参数的写法
+两种 transport 的生命周期不同，这是 HTTP 模式最需要注意的地方：
+
+| | stdio | Streamable HTTP |
+|---|---|---|
+| transport 数量 | 1 个，进程期常驻 | 每会话 1 个，动态增删 |
+| 会话标识 | 不需要（进程即会话） | `mcp-session-id` 头 |
+| 断线 | 进程退出 | 需空闲超时回收 |
+
+### 4.1 HTTP 模式的请求分发
+
+```text
+POST /mcp
+  │
+  ├─ 无 Authorization ──────────────► 401（在进入协议层之前拦下）
+  ├─ 有 mcp-session-id
+  │    ├─ 会话存在 ──────────────────► 复用该会话的 transport
+  │    └─ 会话不存在 ────────────────► 404（要求重新 initialize）
+  └─ 无 mcp-session-id
+       ├─ 非 POST ────────────────────► 400
+       └─ POST ───────────────────────► 新建会话 + McpServer
+```
+
+`session id` 由 SDK 在 `initialize` 响应时才生成，所以会话登记放在 `onsessioninitialized` 回调里。若 `initialize` 失败（协议版本不匹配等），立即回收该会话，不留垃圾。
+
+### 4.2 鉴权为什么不能省
+
+`http.ts` 强制要求 Bearer 令牌，没有「无鉴权」模式。原因不是洁癖：
+
+工具集里有 `nf_terminal`（执行终端命令）和 `nf_git`。一旦无鉴权挂到公网，任何知道 URL 的人都能在宿主机上执行命令。所以：
+
+- 无密钥时 CLI 拒绝启动
+- 密钥短于 16 字符拒绝
+- 令牌比较用 `timingSafeEqual`，避免用响应时间缩小搜索空间
+- 唯一免鉴权的路径是 `/healthz`（隧道存活探测通常不带令牌）
+
+> 这是**应用层鉴权，不是沙箱**。密钥泄露就等于失守，所以还需要配合 `allowWrite=false` 与 `--disable-tools`。
+
+### 4.3 工具参数的写法
 
 `tools.ts` 里的 `S()` 辅助函数接收一份简短的 JSON Schema 描述，产出 Zod 对象：
 
@@ -156,14 +217,16 @@ MCP 现行规范就是换行分隔，`Content-Length` 是早期实验写法，�
 ### 5.1 单文件产物
 
 ```text
-src/*.ts  +  node_modules（SDK + zod）  ──esbuild──►  bin/narrafork-mcp.mjs  ≈1.6 MB
+src/*.ts  +  node_modules（SDK + zod）  ──esbuild──►  bin/narrafork-mcp.mjs  ≈1.7 MB
                                                                  │
-                                          skills/SKILL.md ──define──┘（正文内联为字符串）
+                                    skills/*/SKILL.md ──define──┘（正文内联为字符串）
 ```
 
 `package.json` 的 `files` 只含 `bin/` 和 `README.md`。安装后的包**没有 node_modules**，SDK 和 zod 已被 inline，所以 `npx` 拉起来即可运行。
 
-skill 正文通过 esbuild 的 `define` 注入（`__BUNDLED_SKILL__`），因为 npm 包里不含 `skills/` 目录。直接跑源码时该常量不存在，代码会退回读仓库里的 `skills/`。
+skill 正文通过 esbuild 的 `define` 注入，因为 npm 包里不含 `skills/` 目录。直接跑源码时该常量不存在，代码会退回读仓库里的 `skills/`。
+
+**每个 skill 一个独立常量**（`__BUNDLED_SKILL_ORCHESTRATOR__` / `__BUNDLED_SKILL_CLI__`），而不是一个 map。map 的键名要拼字符串，改错拼写只在运行时才炸；独立常量让构建侧和读取侧靠同一个字符串常量名对应，改名会立刻对不上。构建时缺任何一个 skill 文件都直接失败，不会产出一个 `install` 会报错的包。
 
 ### 5.2 构建的越界防护
 
@@ -247,6 +310,17 @@ NarraFork 另有一套正式对外接口：**OAuth 2.0 + External API v1**（`/a
 
 MCP 工具只声明「有什么」，不解释编排策略。真正的编排知识（不要阻塞等待、用 `nf_state` 批量查、`waiting` 时先答问题）写在 `skills/narrafork-orchestrator/SKILL.md` 里，由 `narrafork-mcp install` 装进各客户端的 skills 目录。
 
+### 两个 skill 的分工
+
+| skill | 装给谁 | 讲什么 |
+|---|---|---|
+| `narrafork-orchestrator` | 用 `nf_*` 干活的 agent | 编排策略：派活、盯状态、验收、处理「等待中」 |
+| `narrafork-mcp-cli` | 管这台机器的 agent | 部署与排障：登录、配置、HTTP 模式、令牌寿命、安全边界 |
+
+两者缺一不可。只装编排 skill 时，agent 会用工具但不知道 HTTP 模式怎么开、令牌过期该怎么办、`nf_login` 为什么在远程模式消失了——它只能靠猜。
+
+`narrafork-mcp-cli` 还额外承担一件事：**把 CLI 的设计理由写进 agent 上下文**。例如「为什么没有密钥时拒绝启动」这类信息，放在帮助文本里用户不会看，但 agent 排障时需要它来判断该不该绕过。
+
 **这个分工意味着：** 工具是薄壳，skill 才是产品。改工具时要同步考虑 skill 是否过时。
 
 ---
@@ -259,16 +333,25 @@ MCP 工具只声明「有什么」，不解释编排策略。真正的编排知�
 | `nf_subagents` 常返回 0 | `Agent` 工具同步内联执行，不落独立会话行 | 需用 `nf_search` 确认子代理结果 |
 | 长任务不能用 `nf_say` | 内部同步等回复，超过 MCP 请求超时 | 长任务用 `nf_send` + `nf_state` |
 | 无 `Content-Length` 兼容 | 官方 SDK 只认换行分隔 | 老客户端无法连接 |
-| 包体积约 1.6 MB | 内联 SDK + zod | npx 首屏稍慢 |
+| 包体积约 1.7 MB | 内联 SDK + zod | npx 首屏稍慢 |
 | 写开关粒度粗 | 全局布尔值 | 无法只开放部分写能力 |
+| **HTTP 模式下远程方共享服务端身份** | 令牌是进程级的，不按客户端区分 | 所有客户端看到同一批会话、同一份权限 |
+| **长任务工具在隧道下易被切断** | 中间层有请求超时 | `nf_wait_idle` / `nf_watch` 改用轮询 |
+| **会话状态在内存，重启即失** | 未接外部 session store | 服务重启后客户端必须重新 initialize |
+| **HTTP 鉴权是应用层，非沙箱** | 只校验 Bearer 令牌 | 密钥泄露即失守，需配合工具白名单 |
+
+> 前六项是 stdio 时代就存在的，后四项是 HTTP 模式引入的。**HTTP 模式下最需要注意的是身份共享**：它不区分「谁连上来」，只看进程手里那份令牌。要支持真正的多用户，需要等服务端 OAuth scope（见第 7 节）。
 
 ---
 
 ## 10. 修改代码前的检查清单
 
 - 改 `tools.ts` 的参数声明 → 跑 `pnpm run smoke`（会校验 schema 形态）
-- 改协议层 → 手工发一条 `initialize` + `tools/list` 验证
+- 改协议层 → 跑 `pnpm run smoke:http`（自带服务，验证握手与鉴权）
 - 改 `api.ts` → 注意它是唯一出口，写开关与鉴权都在这
+- 改 `http.ts` 的鉴权逻辑 → **必须**重跑 `smoke:http`，其中 5 项专测鉴权拦截
+- 改 `mcp.ts` 的工具注册 → 注意远程模式会额外过滤 `REMOTE_DISABLED_TOOLS`
 - 改 `skills/` 内容 → 需要重新 `pnpm run build`（正文在构建时内联）
+- 新增 skill → 同时改 `src/cli.ts` 的 `SKILL_NAMES` 和 `scripts/build.mjs` 的 `SKILLS`，两处必须一致
 - 改 `package.json` 的 `files` → 确认 `bin/` 仍在白名单内，否则发布出空包
 - 准备发布 → 先 `pnpm pack` 解包实测，确认产物能独立运行
