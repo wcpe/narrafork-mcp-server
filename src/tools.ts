@@ -763,6 +763,91 @@ export const TOOL_DEFS: ToolDef[] = [
 		inputSchema: S({}),
 		annotations: { readOnlyHint: true },
 	},
+
+	/* 环境与资源（只读，按模块聚合） */
+	{
+		name: "nf_settings",
+		description:
+			"读 NarraFork 的配置与环境，只读不写。action=overview 看整体设置；runtime 看运行时；context-thresholds 看上下文阈值（可带 model）；search-protocols 看搜索协议；providers 看已配置的模型供应商。派活前用它确认这台 NarraFork 有哪些模型可用。",
+		inputSchema: S({
+			action: {
+				type: "string",
+				description: "overview（默认）| runtime | context-thresholds | search-protocols | providers",
+			},
+			model: { type: "string", description: "action=context-thresholds 时指定模型" },
+		}),
+		annotations: { readOnlyHint: true },
+	},
+	{
+		name: "nf_fs",
+		description:
+			"只读浏览 NarraFork 所在机器的文件系统。action=browse 列目录（Windows 不传 path 时返回盘符）；preview 看文件内容预览；download-ticket 取下载凭据。不能写入、删除或改名。要看代码结构时，把文件读回来后自行解析，或让 NarraFork 的会话用它的结构化工具处理。",
+		inputSchema: S({
+			action: { type: "string", description: "browse（默认）| preview | download-ticket" },
+			path: { type: "string", description: "绝对路径。browse 省略时 Windows 返回盘符、其它系统返回主目录" },
+			showHidden: { type: "boolean", description: "browse 时是否显示隐藏项" },
+			includeFiles: { type: "boolean", description: "browse 时是否连同文件一起列出（默认只列目录）" },
+		}),
+		annotations: { readOnlyHint: true },
+	},
+	{
+		name: "nf_search_all",
+		description:
+			"全局搜索：跨越所有会话与内容找东西，可选范围（子代理/系统/工具/已归档）与时间、项目过滤。与已有的 nf_search（只在单个会话内搜）不同，这个工具不限定会话。",
+		inputSchema: S(
+			{
+				query: { type: "string", description: "搜索词" },
+				sort: { type: "string", description: "relevance（默认）| time" },
+				include: {
+					type: "string",
+					description: "逗号分隔：subagents,system,tools,archived，扩展默认搜索范围",
+				},
+				projectId: { type: "string" },
+				from: { type: "string", description: "起始时间" },
+				to: { type: "string", description: "结束时间" },
+				mine: { type: "boolean", description: "只搜自己拥有的会话" },
+				limit: { type: "number", description: "返回条数，默认 20" },
+			},
+			["query"],
+		),
+		annotations: { readOnlyHint: true },
+	},
+	{
+		name: "nf_notifications",
+		description:
+			"读通知中心：action=list 列通知；unread-count 看未读数。只读，不提供已读标记或删除。",
+		inputSchema: S({
+			action: { type: "string", description: "list（默认）| unread-count" },
+			limit: { type: "number", description: "返回条数，默认 20" },
+		}),
+		annotations: { readOnlyHint: true },
+	},
+	{
+		name: "nf_prompts",
+		description:
+			"读提示词库：action=list 列出全部提示词；get 取单条详情（需 id）。只读，不提供创建或修改。",
+		inputSchema: S({
+			action: { type: "string", description: "list（默认）| get" },
+			id: { type: "string", description: "action=get 时必填" },
+		}),
+		annotations: { readOnlyHint: true },
+	},
+	{
+		name: "nf_usage",
+		description:
+			"读用量与花费统计：action=stats 汇总；timeseries 时间序列；breakdown 分项；providers 按供应商；user-totals 按用户；credential-totals 按凭据；balances 看各供应商余额。用于判断还能跑多少活。",
+		inputSchema: S({
+			action: {
+				type: "string",
+				description:
+					"stats（默认）| timeseries | breakdown | providers | user-totals | credential-totals | balances",
+			},
+			from: { type: "string", description: "起始时间（ISO 或 yyyy-mm-dd）" },
+			to: { type: "string", description: "结束时间（ISO 或 yyyy-mm-dd）" },
+			narratorId: { type: "string", description: "限定某个会话" },
+		}),
+		annotations: { readOnlyHint: true },
+	},
 ];
 
 /* ------------------------------ 实现 ------------------------------ */
@@ -1902,6 +1987,146 @@ export async function callTool(name: string, args: Args, ctx: ToolCtx): Promise<
 			case "nf_devices": {
 				// 设备接口不分页，非管理员只会拿到自己创建的设备。
 				return ok(await call(cfg, { path: "/api/devices" }));
+			}
+
+			case "nf_settings": {
+				const action = optStr(args, "action") ?? "overview";
+				switch (action) {
+					case "overview":
+						return ok(await call(cfg, { path: "/api/settings" }));
+					case "runtime":
+						return ok(await call(cfg, { path: "/api/settings/runtime" }));
+					case "context-thresholds":
+						return ok(
+							await call(cfg, {
+								path: "/api/settings/context-thresholds",
+								query: { model: optStr(args, "model") },
+							}),
+						);
+					case "search-protocols":
+						return ok(await call(cfg, { path: "/api/settings/search/protocols" }));
+					case "providers":
+						// providers/export 需要管理员；普通用户退回用模型目录看可用供应商
+						return ok(
+							await call(cfg, { path: "/api/model-catalog/status" }).catch(() =>
+								call(cfg, { path: "/api/model-catalog/auto" }),
+							),
+						);
+					default:
+						return fail(
+							`不认识的 action：${action}。可用：overview | runtime | context-thresholds | search-protocols | providers`,
+						);
+				}
+			}
+
+			case "nf_fs": {
+				const action = optStr(args, "action") ?? "browse";
+				switch (action) {
+					case "browse":
+						return ok(
+							await call(cfg, {
+								path: "/api/fs/browse",
+								query: {
+									path: optStr(args, "path"),
+									showHidden: args["showHidden"] ? "1" : undefined,
+									includeFiles: args["includeFiles"] ? "1" : undefined,
+								},
+							}),
+						);
+					case "preview":
+						return ok(
+							await call(cfg, {
+								path: "/api/fs/preview",
+								query: { path: str(args, "path") },
+							}),
+						);
+					case "download-ticket":
+						// 只取凭据，不代下载：远程客户端拿不到本机 cookie
+						return ok(
+							await call(cfg, {
+								method: "POST",
+								path: "/api/fs/download-ticket",
+								body: { path: str(args, "path") },
+								write: true,
+							}),
+						);
+					default:
+						return fail(`不认识的 action：${action}。可用：browse | preview | download-ticket`);
+				}
+			}
+
+			case "nf_search_all": {
+				return ok(
+					await call(cfg, {
+						path: "/api/search",
+						query: {
+							q: str(args, "query"),
+							sort: optStr(args, "sort"),
+							include: optStr(args, "include"),
+							projectId: optStr(args, "projectId"),
+							from: optStr(args, "from"),
+							to: optStr(args, "to"),
+							mine: args["mine"] ? "1" : undefined,
+							limit: num(args, "limit", 20),
+						},
+					}),
+				);
+			}
+
+			case "nf_notifications": {
+				const action = optStr(args, "action") ?? "list";
+				if (action === "unread-count") {
+					return ok(await call(cfg, { path: "/api/notifications/unread-count" }));
+				}
+				if (action === "list") {
+					return ok(
+						await call(cfg, {
+							path: "/api/notifications",
+							query: { limit: num(args, "limit", 20) },
+						}),
+					);
+				}
+				return fail(`不认识的 action：${action}。可用：list | unread-count`);
+			}
+
+			case "nf_prompts": {
+				const action = optStr(args, "action") ?? "list";
+				if (action === "list") return ok(await call(cfg, { path: "/api/prompt-library" }));
+				if (action === "get") {
+					return ok(await call(cfg, { path: `/api/prompt-library/${str(args, "id")}` }));
+				}
+				return fail(`不认识的 action：${action}。可用：list | get`);
+			}
+
+			case "nf_usage": {
+				const action = optStr(args, "action") ?? "stats";
+				const range = {
+					from: optStr(args, "from"),
+					to: optStr(args, "to"),
+					narratorId: optStr(args, "narratorId"),
+				};
+				switch (action) {
+					case "stats":
+						return ok(await call(cfg, { path: "/api/usage-history/stats", query: range }));
+					case "timeseries":
+						return ok(await call(cfg, { path: "/api/usage-history/timeseries", query: range }));
+					case "breakdown":
+						return ok(await call(cfg, { path: "/api/usage-history/breakdown", query: range }));
+					case "providers":
+						return ok(await call(cfg, { path: "/api/usage-history/providers", query: range }));
+					case "user-totals":
+						return ok(await call(cfg, { path: "/api/usage-history/user-totals", query: range }));
+					case "credential-totals":
+						return ok(
+							await call(cfg, { path: "/api/usage-history/credential-totals", query: range }),
+						);
+					case "balances":
+						return ok(await call(cfg, { path: "/api/provider-balances" }));
+					default:
+						return fail(
+							`不认识的 action：${action}。可用：stats | timeseries | breakdown | providers | user-totals | credential-totals | balances`,
+						);
+				}
 			}
 
 			case "nf_dispatch": {
