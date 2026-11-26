@@ -33,7 +33,7 @@ NarraFork 是一个本地运行的 AI 会话服务（Bun + Hono + SQLite）。�
 │                     ▼                        │
 │              mcp.ts（建 McpServer，多实例）    │
 │                     │                        │
-│                tools.ts（全部 nf_* 工具）        │
+│                tools.ts（60 个工具）            │
 │                     │                        │
 │              api.ts │ ws.ts                  │
 │            （HTTP） │ （WS）                  │
@@ -62,7 +62,7 @@ src/
 ├── server.ts     43 行  stdio 模式入口（薄壳，只接 transport）
 ├── http.ts      312 行  Streamable HTTP 模式：鉴权、会话、CORS、健康检查
 ├── mcp.ts       132 行  McpServer 工厂：注册工具、生成 instructions
-├── tools.ts    ~2000 行  全部 nf_* 工具的定义与实现（持续扩充）
+├── tools.ts    2502 行  60 个工具的定义与实现
 ├── api.ts       108 行  统一 HTTP 出口（鉴权 / 写开关 / 错误归一）
 ├── ws.ts        216 行  WebSocket 订阅与事件收集
 ├── auth.ts      161 行  登录与两步验证
@@ -199,7 +199,7 @@ inputSchema: S(
 )
 ```
 
-这样全部工具的参数声明保持紧凑，同时满足 SDK 对 Zod 的要求。支持的关键字刻意只有 `type` / `items` / `description` / `default`——出现其他关键字会抛错而不是静默忽略，避免「模型看得到字段、调用时被丢掉」这类难查的不一致。
+这样 60 个工具的参数声明保持紧凑，同时满足 SDK 对 Zod 的要求。支持的关键字刻意只有 `type` / `items` / `description` / `default`——出现其他关键字会抛错而不是静默忽略，避免「模型看得到字段、调用时被丢掉」这类难查的不一致。
 
 ### 曾经的取舍
 
