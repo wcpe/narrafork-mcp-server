@@ -1,4 +1,5 @@
 import { ApiError, call } from "../api.ts";
+import { DEFAULT_REFLECTION_LEVEL } from "../reflection.ts";
 import type { NarratorRow } from "./shared.ts";
 import { TERMINAL_STATUS } from "./shared.ts";
 import { arr, fail, ok, optNum, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
@@ -130,6 +131,8 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 							if (pm) body.permissionMode = pm;
 							const dev = typeof obj.deviceId === "string" ? obj.deviceId : deviceId;
 							if (dev) body.deviceId = dev;
+							// 与 nf_create 一致：新会话必须有显式反思级别，不能留成 inherit
+							body.dangerReflectionOverride = DEFAULT_REFLECTION_LEVEL;
 							const created = (await call(cfg, {
 								method: "POST",
 								path: "/api/narrators",

@@ -30,6 +30,25 @@
 
 `nf_schedule` 的启停与立即执行、以及所有会话写操作，受 `allowWrite` 总闸控制（默认关闭）。
 
+### 危险反思强制显式选择
+
+NarraFork 的会话有个 `dangerReflectionOverride` 字段，控制 `reset` / `push` / 删除这类不可逆操作执行前是否强制模型先反思。服务端接受六种值：
+
+```
+inherit | on | off | light | standard | strict
+```
+
+其中 `inherit` 和 `off` 是逃生口，本包在工具层一律拒绝：
+
+- **`inherit`** —— 跟随全局。看着无害，但全局一改，会话的防护就静默消失，而调用方以为自己设过、不会再管。
+- **`off`** —— 彻底关闭危险反思，等于允许不经思考就执行不可逆操作。
+
+`nf_reflection` 只接受 `light` / `standard` / `strict`，且必填。`nf_create` 与 `nf_dispatch` 新建会话时自动补 `light`，不会留成 `inherit`。
+
+拦截在 [src/api.ts](src/api.ts) 的唯一出口 `call()` 里实现——所有写操作都经过那里，一处拦截覆盖全部调用点，且**在请求发出之前**生效。
+
+> ⚠ **这是应用层约定，不是安全边界。** NarraFork 服务端仍然接受 `inherit` 与 `off`，任何绕过本包直连 REST 的客户端都不受此约束。要真正锁死必须在 NarraFork 的 `parseDangerReflectionOverride` 里改。
+
 ## 两种运行形态
 
 这是理解本项目的前提：它有两种形态，服务于两类完全不同的客户端。

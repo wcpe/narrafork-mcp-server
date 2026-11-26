@@ -1,4 +1,5 @@
 import { call } from "../api.ts";
+import { DEFAULT_REFLECTION_LEVEL } from "../reflection.ts";
 import type { NarratorRow } from "./shared.ts";
 import { pickNarrator } from "./shared.ts";
 import { num, ok, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
@@ -126,6 +127,14 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 				const v = optStr(args, k);
 				if (v) body[k] = v;
 			}
+			/*
+			 * 新会话必须带显式反思级别。
+			 *
+			 * 不传就是服务端默认的 inherit，而 inherit 会随全局漂移——
+			 * 正是本包禁止的状态。这里主动补上默认值，配合 api.ts 的
+			 * 前置拦截，形成"要么显式给、要么用安全默认"的闭环。
+			 */
+			body.dangerReflectionOverride = DEFAULT_REFLECTION_LEVEL;
 			const res = await call(cfg, { method: "POST", path: "/api/narrators", body, write: true });
 			const created = res as NarratorRow;
 			return ok({

@@ -1,4 +1,5 @@
 import { call } from "../api.ts";
+import { requireReflectionLevel } from "../reflection.ts";
 import type { NarratorRow } from "./shared.ts";
 import { pickNarrator, waitIdle } from "./shared.ts";
 import {
@@ -135,6 +136,37 @@ export const defs: ToolDef[] = [
 				title: { type: "string" },
 			},
 			["id", "messageIds"],
+		),
+	},
+	{
+		name: "nf_reflection",
+		description:
+			"设置会话的危险反思级别（PATCH /:id/reflection-overrides）。" +
+			"dangerReflection 必填，且只能是 light / standard / strict 之一——" +
+			"本服务不接受 inherit（跟随全局，防护会随全局静默消失）" +
+			"或 off（彻底关闭，等于允许不经思考执行不可逆操作）。" +
+			"危险反思控制 reset / push / 删除这类操作执行前是否强制先反思。",
+		inputSchema: S(
+			{
+				id: { type: "string", description: "会话 id" },
+				dangerReflection: {
+					type: "string",
+					description: "light | standard | strict（必填，不接受 inherit / off）",
+				},
+				planReflectionAutoApprove: {
+					type: "string",
+					description: "可选：on | off | inherit",
+				},
+				questionReflection: {
+					type: "string",
+					description: "可选：on | off | inherit",
+				},
+				autoContinuation: {
+					type: "string",
+					description: "可选：inherit | always | blockStop | protectedOnly | off",
+				},
+			},
+			["id", "dangerReflection"],
 		),
 	},
 ];
@@ -421,6 +453,32 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 				write: true,
 			});
 			return ok({ forked: true, ...pickNarrator(res as NarratorRow) });
+		}
+		case "nf_reflection": {
+			const id = str(args, "id");
+			// 服务端字段名带 Override 后缀；工具参数名去掉它，对调用方更直观
+			const body: Record<string, unknown> = {
+				dangerReflectionOverride: requireReflectionLevel(args.dangerReflection),
+			};
+			const plan = optStr(args, "planReflectionAutoApprove");
+			if (plan) body.planReflectionAutoApproveOverride = plan;
+			const question = optStr(args, "questionReflection");
+			if (question) body.questionReflectionOverride = question;
+			const auto = optStr(args, "autoContinuation");
+			if (auto) body.autoContinuationOverride = auto;
+
+			const res = await call(cfg, {
+				method: "PATCH",
+				path: `/api/narrators/${id}/reflection-overrides`,
+				body,
+				write: true,
+			});
+			return ok({
+				updated: true,
+				id,
+				dangerReflection: body.dangerReflectionOverride,
+				result: res,
+			});
 		}
 		default:
 			return null;

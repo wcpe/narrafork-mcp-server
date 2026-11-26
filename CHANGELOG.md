@@ -14,6 +14,13 @@
 
 ### 新增
 
+- **危险反思强制显式选择：`nf_reflection`**
+  NarraFork 允许把会话的 `dangerReflectionOverride` 设成 `inherit`（跟随全局）或 `off`（彻底关闭）。对能被外部 AI 驱动的服务来说这是两个逃生口：前者让防护随全局静默漂移，后者允许不经思考执行 reset / push / 删除这类不可逆操作
+  - 新增 `nf_reflection` 工具封装 `PATCH /:id/reflection-overrides`，`dangerReflection` 必填且只接受 `light` / `standard` / `strict`
+  - 拦截实现在 `api.ts` 的唯一出口 `call()` 里：所有写操作都经过它，一处覆盖全部调用点，且在请求发出**之前**生效——只拦值不拦缺失的话，传个不含该字段的 body 就能绕过
+  - `nf_create` / `nf_dispatch` 新建会话时自动补 `light`，不留成 `inherit`
+  - 报错文案区分「缺失 / 被禁用的逃生口 / 拼错」三种情况，因为修复动作不同，混在一起只会让调用方反复重试同一个错值
+  - **这是应用层约定，不是安全边界**：服务端仍接受 `inherit` 与 `off`，直连 REST 的客户端不受约束。要锁死必须在 NarraFork 服务端改
 - **HTTP 服务常驻化：`start` / `stop` / `restart` / `status` / `key`**
   之前每次都要在前台拼一长串参数启动 `serve --http --port ... --api-key ...`，密钥进 shell history、终端一关服务就死。现在配置一次，以后只敲 `start`
   - 配置项 `httpPort` / `httpHost` / `httpPath` / `httpApiKey` 走 `set` 写进 `config.json`，`start` 不带参数也能起对

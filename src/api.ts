@@ -1,4 +1,5 @@
 import { type Config, loadConfig, resolveToken } from "./config.ts";
+import { requireReflectionLevel } from "./reflection.ts";
 
 export class ApiError extends Error {
 	status: number;
@@ -33,6 +34,22 @@ function buildQuery(query?: Record<string, string | number | boolean | undefined
 	return parts.length ? `?${parts.join("&")}` : "";
 }
 
+/**
+ * 反思设置的前置拦截。
+ *
+ * 放在唯一出口 call() 里，而不是散落在各个工具中：所有写操作都要经过这里，
+ * 一处拦截即可覆盖 nf_reflection、nf_create、nf_dispatch 以及将来任何新增
+ * 调用点。分散实现必然会有漏网的那一个。
+ *
+ * 只针对 reflection-overrides 这个路径，其它请求原样放行。
+ */
+function guardReflection(path: string, body: unknown): void {
+	if (!path.includes("/reflection-overrides")) return;
+	// 缺失也拒绝：否则调用方传一个不含该字段的 body 就能绕过，
+	// 效果等同于 inherit，正是本拦截要禁止的状态。
+	requireReflectionLevel((body as Record<string, unknown> | undefined)?.dangerReflectionOverride);
+}
+
 /** 统一出口：所有请求都走这里，鉴权与写开关只在一个地方实现。 */
 export async function call(cfg: Config, req: ApiCall): Promise<unknown> {
 	const method = req.method ?? "GET";
@@ -44,6 +61,8 @@ export async function call(cfg: Config, req: ApiCall): Promise<unknown> {
 			"写操作被禁用。运行 `narrafork-mcp set allowWrite true` 才允许创建会话/发消息/停止/改模型。",
 		);
 	}
+	// 必须在发出请求之前拦下，测试才能断言 fetch 未被调用
+	guardReflection(req.path, req.body);
 	const token = resolveToken(cfg);
 	if (!token) {
 		throw new ApiError(
