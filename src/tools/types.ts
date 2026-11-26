@@ -77,7 +77,10 @@ function propToZod(prop: PropSchema, zmod: typeof z): z.ZodType {
  *
  * 所有模块共用这一个辅助函数，保证参数声明的形态一致。
  */
-export function S(props: Record<string, PropSchema>, required?: string[]): z.ZodObject<z.ZodRawShape> {
+export function S(
+	props: Record<string, PropSchema>,
+	required?: string[],
+): z.ZodObject<z.ZodRawShape> {
 	const shape: Record<string, z.ZodType> = {};
 	for (const [key, prop] of Object.entries(props)) {
 		let field = propToZod(prop, z);

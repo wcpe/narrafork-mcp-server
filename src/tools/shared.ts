@@ -89,7 +89,6 @@ export function assembleAssistantText(events: Record<string, unknown>[]): string
 	return [...byBlock.values()].join("\n").trim();
 }
 
-
 export async function waitIdle(
 	cfg: Config,
 	id: string,

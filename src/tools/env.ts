@@ -1,6 +1,6 @@
 import { call } from "../api.ts";
 import { login, mfaVerify } from "../auth.ts";
-import { S, str, optStr, num, optNum, ok, fail, type ToolDef, type ToolHandler } from "./types.ts";
+import { fail, num, ok, optNum, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
 
 /** env 模块的 15 个工具 */
 
@@ -121,7 +121,10 @@ export const defs: ToolDef[] = [
 			"只读浏览 NarraFork 所在机器的文件系统。action=browse 列目录（Windows 不传 path 时返回盘符）；preview 看文件内容预览；download-ticket 取下载凭据。不能写入、删除或改名。要看代码结构时，把文件读回来后自行解析，或让 NarraFork 的会话用它的结构化工具处理。",
 		inputSchema: S({
 			action: { type: "string", description: "browse（默认）| preview | download-ticket" },
-			path: { type: "string", description: "绝对路径。browse 省略时 Windows 返回盘符、其它系统返回主目录" },
+			path: {
+				type: "string",
+				description: "绝对路径。browse 省略时 Windows 返回盘符、其它系统返回主目录",
+			},
 			showHidden: { type: "boolean", description: "browse 时是否显示隐藏项" },
 			includeFiles: { type: "boolean", description: "browse 时是否连同文件一起列出（默认只列目录）" },
 		}),
@@ -191,257 +194,255 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 	// 各分支沿用了拆分前的写法，直接引用 cfg；这里解构一次，避免逐个改调用点
 	const { cfg } = ctx;
 	switch (name) {
-			case "nf_login": {
-				// 账号密码只用于交互式登录这一条路径，用完即弃，不写盘。
-				const username = optStr(args, "username") ?? "";
-				const password = optStr(args, "password") ?? "";
-				if (!username || !password) {
-					return fail(
-						"需要 username 与 password。注意：推荐在终端运行 `narrafork-mcp login` 交互式登录，不要在对话里传密码。",
+		case "nf_login": {
+			// 账号密码只用于交互式登录这一条路径，用完即弃，不写盘。
+			const username = optStr(args, "username") ?? "";
+			const password = optStr(args, "password") ?? "";
+			if (!username || !password) {
+				return fail(
+					"需要 username 与 password。注意：推荐在终端运行 `narrafork-mcp login` 交互式登录，不要在对话里传密码。",
+				);
+			}
+			const r = await login(cfg, username, password);
+			return ok({
+				ok: r.ok,
+				message: r.message,
+				...(r.token ? { tokenSavedTo: cfg.tokenFile } : {}),
+				...(r.mfaRequired ? { mfaRequired: true, mfaToken: r.mfaToken, methods: r.methods } : {}),
+				...(r.user ? { user: r.user } : {}),
+			});
+		}
+		case "nf_mfa_verify": {
+			const method = (optStr(args, "method") ?? "totp") as "totp" | "backup_code";
+			const r = await mfaVerify(cfg, str(args, "mfaToken"), str(args, "code"), method);
+			return ok({
+				ok: r.ok,
+				message: r.message,
+				...(r.token ? { tokenSavedTo: cfg.tokenFile } : {}),
+			});
+		}
+		case "nf_ping": {
+			const list = (await call(cfg, { path: "/api/narrators", query: { limit: 5 } })) as
+				| unknown[]
+				| { items?: unknown[] };
+			const items = Array.isArray(list) ? list : (list.items ?? []);
+			return ok({
+				ok: true,
+				baseUrl: cfg.baseUrl,
+				allowWrite: cfg.allowWrite,
+				narratorCountSample: items.length,
+			});
+		}
+		case "nf_whoami": {
+			return ok(await call(cfg, { path: "/api/auth/me" }));
+		}
+		case "nf_models": {
+			const action = str(args, "action");
+			const query = (args.query as Record<string, string | number>) ?? undefined;
+			switch (action) {
+				case "status":
+					return ok(await call(cfg, { path: "/api/model-catalog/status" }));
+				case "auto":
+					return ok(await call(cfg, { path: "/api/model-catalog/auto" }));
+				case "card":
+					return ok(await call(cfg, { path: "/api/model-catalog/card" }));
+				case "list":
+					return ok(await call(cfg, { path: "/api/anthropic/models", ...(query ? { query } : {}) }));
+				case "anthropic":
+					return ok(await call(cfg, { path: "/api/anthropic/models", ...(query ? { query } : {}) }));
+				case "gemini":
+					return ok(await call(cfg, { path: "/api/gemini/models", ...(query ? { query } : {}) }));
+				case "provider-models": {
+					const pid = str(args, "providerId");
+					return ok(await call(cfg, { path: `/api/anthropic/providers/${pid}/models` }));
+				}
+				default:
+					return fail("action 只能是 status|auto|card|list|anthropic|gemini|provider-models");
+			}
+		}
+		case "nf_reasoning_effort": {
+			const body =
+				(args.body as Record<string, unknown>) ??
+				(args.effort !== undefined ? { reasoningEffort: args.effort } : undefined);
+			if (!body) return fail("需要 effort 或 body");
+			const res = await call(cfg, {
+				method: "PATCH",
+				path: `/api/narrators/${str(args, "id")}/reasoning-effort`,
+				body,
+				write: true,
+			});
+			return ok({ updated: true, result: res });
+		}
+		case "nf_context": {
+			const action = str(args, "action");
+			const query = (args.query as Record<string, string | number>) ?? undefined;
+			switch (action) {
+				case "composition": {
+					const id = str(args, "id");
+					return ok(await call(cfg, { path: `/api/narrators/${id}/context-composition` }));
+				}
+				case "dirs": {
+					const id = str(args, "id");
+					return ok(await call(cfg, { path: `/api/narrators/${id}/whitelist-dirs` }));
+				}
+				case "devices":
+					return ok(await call(cfg, { path: "/api/narrators/workspace-devices" }));
+				case "browse":
+					return ok(
+						await call(cfg, {
+							path: "/api/narrators/workspace-directory-browse",
+							...(query ? { query } : {}),
+						}),
 					);
-				}
-				const r = await login(cfg, username, password);
-				return ok({
-					ok: r.ok,
-					message: r.message,
-					...(r.token ? { tokenSavedTo: cfg.tokenFile } : {}),
-					...(r.mfaRequired ? { mfaRequired: true, mfaToken: r.mfaToken, methods: r.methods } : {}),
-					...(r.user ? { user: r.user } : {}),
-				});
+				default:
+					return fail("action 只能是 composition|dirs|devices|browse");
 			}
-			case "nf_mfa_verify": {
-				const method = (optStr(args, "method") ?? "totp") as "totp" | "backup_code";
-				const r = await mfaVerify(cfg, str(args, "mfaToken"), str(args, "code"), method);
-				return ok({
-					ok: r.ok,
-					message: r.message,
-					...(r.token ? { tokenSavedTo: cfg.tokenFile } : {}),
-				});
+		}
+		case "nf_projects": {
+			// 项目列表直接返回数组，按 limit 在本地截断；不传 limit 则全量返回。
+			const limit = optNum(args, "limit");
+			const projects = await call(cfg, { path: "/api/projects" });
+			if (Array.isArray(projects) && limit !== undefined && limit > 0) {
+				return ok(projects.slice(0, limit));
 			}
-			case "nf_ping": {
-				const list = (await call(cfg, { path: "/api/narrators", query: { limit: 5 } })) as
-					| unknown[]
-					| { items?: unknown[] };
-				const items = Array.isArray(list) ? list : (list.items ?? []);
-				return ok({
-					ok: true,
-					baseUrl: cfg.baseUrl,
-					allowWrite: cfg.allowWrite,
-					narratorCountSample: items.length,
-				});
+			return ok(projects);
+		}
+		case "nf_devices": {
+			// 设备接口不分页，非管理员只会拿到自己创建的设备。
+			return ok(await call(cfg, { path: "/api/devices" }));
+		}
+		case "nf_settings": {
+			const action = optStr(args, "action") ?? "overview";
+			switch (action) {
+				case "overview":
+					return ok(await call(cfg, { path: "/api/settings" }));
+				case "runtime":
+					return ok(await call(cfg, { path: "/api/settings/runtime" }));
+				case "context-thresholds":
+					return ok(
+						await call(cfg, {
+							path: "/api/settings/context-thresholds",
+							query: { model: optStr(args, "model") },
+						}),
+					);
+				case "search-protocols":
+					return ok(await call(cfg, { path: "/api/settings/search/protocols" }));
+				case "providers":
+					// providers/export 需要管理员；普通用户退回用模型目录看可用供应商
+					return ok(
+						await call(cfg, { path: "/api/model-catalog/status" }).catch(() =>
+							call(cfg, { path: "/api/model-catalog/auto" }),
+						),
+					);
+				default:
+					return fail(
+						`不认识的 action：${action}。可用：overview | runtime | context-thresholds | search-protocols | providers`,
+					);
 			}
-			case "nf_whoami": {
-				return ok(await call(cfg, { path: "/api/auth/me" }));
+		}
+		case "nf_fs": {
+			const action = optStr(args, "action") ?? "browse";
+			switch (action) {
+				case "browse":
+					return ok(
+						await call(cfg, {
+							path: "/api/fs/browse",
+							query: {
+								path: optStr(args, "path"),
+								showHidden: args["showHidden"] ? "1" : undefined,
+								includeFiles: args["includeFiles"] ? "1" : undefined,
+							},
+						}),
+					);
+				case "preview":
+					return ok(
+						await call(cfg, {
+							path: "/api/fs/preview",
+							query: { path: str(args, "path") },
+						}),
+					);
+				case "download-ticket":
+					// 只取凭据，不代下载：远程客户端拿不到本机 cookie
+					return ok(
+						await call(cfg, {
+							method: "POST",
+							path: "/api/fs/download-ticket",
+							body: { path: str(args, "path") },
+							write: true,
+						}),
+					);
+				default:
+					return fail(`不认识的 action：${action}。可用：browse | preview | download-ticket`);
 			}
-			case "nf_models": {
-				const action = str(args, "action");
-				const query = (args.query as Record<string, string | number>) ?? undefined;
-				switch (action) {
-					case "status":
-						return ok(await call(cfg, { path: "/api/model-catalog/status" }));
-					case "auto":
-						return ok(await call(cfg, { path: "/api/model-catalog/auto" }));
-					case "card":
-						return ok(await call(cfg, { path: "/api/model-catalog/card" }));
-					case "list":
-						return ok(await call(cfg, { path: "/api/anthropic/models", ...(query ? { query } : {}) }));
-					case "anthropic":
-						return ok(await call(cfg, { path: "/api/anthropic/models", ...(query ? { query } : {}) }));
-					case "gemini":
-						return ok(await call(cfg, { path: "/api/gemini/models", ...(query ? { query } : {}) }));
-					case "provider-models": {
-						const pid = str(args, "providerId");
-						return ok(await call(cfg, { path: `/api/anthropic/providers/${pid}/models` }));
-					}
-					default:
-						return fail("action 只能是 status|auto|card|list|anthropic|gemini|provider-models");
-				}
+		}
+		case "nf_search_all": {
+			return ok(
+				await call(cfg, {
+					path: "/api/search",
+					query: {
+						q: str(args, "query"),
+						sort: optStr(args, "sort"),
+						include: optStr(args, "include"),
+						projectId: optStr(args, "projectId"),
+						from: optStr(args, "from"),
+						to: optStr(args, "to"),
+						mine: args["mine"] ? "1" : undefined,
+						limit: num(args, "limit", 20),
+					},
+				}),
+			);
+		}
+		case "nf_notifications": {
+			const action = optStr(args, "action") ?? "list";
+			if (action === "unread-count") {
+				return ok(await call(cfg, { path: "/api/notifications/unread-count" }));
 			}
-			case "nf_reasoning_effort": {
-				const body =
-					(args.body as Record<string, unknown>) ??
-					(args.effort !== undefined ? { reasoningEffort: args.effort } : undefined);
-				if (!body) return fail("需要 effort 或 body");
-				const res = await call(cfg, {
-					method: "PATCH",
-					path: `/api/narrators/${str(args, "id")}/reasoning-effort`,
-					body,
-					write: true,
-				});
-				return ok({ updated: true, result: res });
-			}
-			case "nf_context": {
-				const action = str(args, "action");
-				const query = (args.query as Record<string, string | number>) ?? undefined;
-				switch (action) {
-					case "composition": {
-						const id = str(args, "id");
-						return ok(await call(cfg, { path: `/api/narrators/${id}/context-composition` }));
-					}
-					case "dirs": {
-						const id = str(args, "id");
-						return ok(await call(cfg, { path: `/api/narrators/${id}/whitelist-dirs` }));
-					}
-					case "devices":
-						return ok(await call(cfg, { path: "/api/narrators/workspace-devices" }));
-					case "browse":
-						return ok(
-							await call(cfg, {
-								path: "/api/narrators/workspace-directory-browse",
-								...(query ? { query } : {}),
-							}),
-						);
-					default:
-						return fail("action 只能是 composition|dirs|devices|browse");
-				}
-			}
-			case "nf_projects": {
-				// 项目列表直接返回数组，按 limit 在本地截断；不传 limit 则全量返回。
-				const limit = optNum(args, "limit");
-				const projects = await call(cfg, { path: "/api/projects" });
-				if (Array.isArray(projects) && limit !== undefined && limit > 0) {
-					return ok(projects.slice(0, limit));
-				}
-				return ok(projects);
-			}
-			case "nf_devices": {
-				// 设备接口不分页，非管理员只会拿到自己创建的设备。
-				return ok(await call(cfg, { path: "/api/devices" }));
-			}
-			case "nf_settings": {
-				const action = optStr(args, "action") ?? "overview";
-				switch (action) {
-					case "overview":
-						return ok(await call(cfg, { path: "/api/settings" }));
-					case "runtime":
-						return ok(await call(cfg, { path: "/api/settings/runtime" }));
-					case "context-thresholds":
-						return ok(
-							await call(cfg, {
-								path: "/api/settings/context-thresholds",
-								query: { model: optStr(args, "model") },
-							}),
-						);
-					case "search-protocols":
-						return ok(await call(cfg, { path: "/api/settings/search/protocols" }));
-					case "providers":
-						// providers/export 需要管理员；普通用户退回用模型目录看可用供应商
-						return ok(
-							await call(cfg, { path: "/api/model-catalog/status" }).catch(() =>
-								call(cfg, { path: "/api/model-catalog/auto" }),
-							),
-						);
-					default:
-						return fail(
-							`不认识的 action：${action}。可用：overview | runtime | context-thresholds | search-protocols | providers`,
-						);
-				}
-			}
-			case "nf_fs": {
-				const action = optStr(args, "action") ?? "browse";
-				switch (action) {
-					case "browse":
-						return ok(
-							await call(cfg, {
-								path: "/api/fs/browse",
-								query: {
-									path: optStr(args, "path"),
-									showHidden: args["showHidden"] ? "1" : undefined,
-									includeFiles: args["includeFiles"] ? "1" : undefined,
-								},
-							}),
-						);
-					case "preview":
-						return ok(
-							await call(cfg, {
-								path: "/api/fs/preview",
-								query: { path: str(args, "path") },
-							}),
-						);
-					case "download-ticket":
-						// 只取凭据，不代下载：远程客户端拿不到本机 cookie
-						return ok(
-							await call(cfg, {
-								method: "POST",
-								path: "/api/fs/download-ticket",
-								body: { path: str(args, "path") },
-								write: true,
-							}),
-						);
-					default:
-						return fail(`不认识的 action：${action}。可用：browse | preview | download-ticket`);
-				}
-			}
-			case "nf_search_all": {
+			if (action === "list") {
 				return ok(
 					await call(cfg, {
-						path: "/api/search",
-						query: {
-							q: str(args, "query"),
-							sort: optStr(args, "sort"),
-							include: optStr(args, "include"),
-							projectId: optStr(args, "projectId"),
-							from: optStr(args, "from"),
-							to: optStr(args, "to"),
-							mine: args["mine"] ? "1" : undefined,
-							limit: num(args, "limit", 20),
-						},
+						path: "/api/notifications",
+						query: { limit: num(args, "limit", 20) },
 					}),
 				);
 			}
-			case "nf_notifications": {
-				const action = optStr(args, "action") ?? "list";
-				if (action === "unread-count") {
-					return ok(await call(cfg, { path: "/api/notifications/unread-count" }));
-				}
-				if (action === "list") {
-					return ok(
-						await call(cfg, {
-							path: "/api/notifications",
-							query: { limit: num(args, "limit", 20) },
-						}),
+			return fail(`不认识的 action：${action}。可用：list | unread-count`);
+		}
+		case "nf_prompts": {
+			const action = optStr(args, "action") ?? "list";
+			if (action === "list") return ok(await call(cfg, { path: "/api/prompt-library" }));
+			if (action === "get") {
+				return ok(await call(cfg, { path: `/api/prompt-library/${str(args, "id")}` }));
+			}
+			return fail(`不认识的 action：${action}。可用：list | get`);
+		}
+		case "nf_usage": {
+			const action = optStr(args, "action") ?? "stats";
+			const range = {
+				from: optStr(args, "from"),
+				to: optStr(args, "to"),
+				narratorId: optStr(args, "narratorId"),
+			};
+			switch (action) {
+				case "stats":
+					return ok(await call(cfg, { path: "/api/usage-history/stats", query: range }));
+				case "timeseries":
+					return ok(await call(cfg, { path: "/api/usage-history/timeseries", query: range }));
+				case "breakdown":
+					return ok(await call(cfg, { path: "/api/usage-history/breakdown", query: range }));
+				case "providers":
+					return ok(await call(cfg, { path: "/api/usage-history/providers", query: range }));
+				case "user-totals":
+					return ok(await call(cfg, { path: "/api/usage-history/user-totals", query: range }));
+				case "credential-totals":
+					return ok(await call(cfg, { path: "/api/usage-history/credential-totals", query: range }));
+				case "balances":
+					return ok(await call(cfg, { path: "/api/provider-balances" }));
+				default:
+					return fail(
+						`不认识的 action：${action}。可用：stats | timeseries | breakdown | providers | user-totals | credential-totals | balances`,
 					);
-				}
-				return fail(`不认识的 action：${action}。可用：list | unread-count`);
 			}
-			case "nf_prompts": {
-				const action = optStr(args, "action") ?? "list";
-				if (action === "list") return ok(await call(cfg, { path: "/api/prompt-library" }));
-				if (action === "get") {
-					return ok(await call(cfg, { path: `/api/prompt-library/${str(args, "id")}` }));
-				}
-				return fail(`不认识的 action：${action}。可用：list | get`);
-			}
-			case "nf_usage": {
-				const action = optStr(args, "action") ?? "stats";
-				const range = {
-					from: optStr(args, "from"),
-					to: optStr(args, "to"),
-					narratorId: optStr(args, "narratorId"),
-				};
-				switch (action) {
-					case "stats":
-						return ok(await call(cfg, { path: "/api/usage-history/stats", query: range }));
-					case "timeseries":
-						return ok(await call(cfg, { path: "/api/usage-history/timeseries", query: range }));
-					case "breakdown":
-						return ok(await call(cfg, { path: "/api/usage-history/breakdown", query: range }));
-					case "providers":
-						return ok(await call(cfg, { path: "/api/usage-history/providers", query: range }));
-					case "user-totals":
-						return ok(await call(cfg, { path: "/api/usage-history/user-totals", query: range }));
-					case "credential-totals":
-						return ok(
-							await call(cfg, { path: "/api/usage-history/credential-totals", query: range }),
-						);
-					case "balances":
-						return ok(await call(cfg, { path: "/api/provider-balances" }));
-					default:
-						return fail(
-							`不认识的 action：${action}。可用：stats | timeseries | breakdown | providers | user-totals | credential-totals | balances`,
-						);
-				}
-			}
+		}
 		default:
 			return null;
 	}

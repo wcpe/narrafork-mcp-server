@@ -1,5 +1,5 @@
 import { call } from "../api.ts";
-import { S, str, optStr, num, ok, fail, type ToolDef, type ToolHandler } from "./types.ts";
+import { fail, num, ok, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
 
 /** catalog 模块的 2 个工具 */
 
@@ -45,113 +45,109 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 	// 各分支沿用了拆分前的写法，直接引用 cfg；这里解构一次，避免逐个改调用点
 	const { cfg } = ctx;
 	switch (name) {
-			case "nf_knowledge": {
-				const action = optStr(args, "action") ?? "list-collections";
-				const limit = num(args, "limit", 20);
-				const collectionId = optStr(args, "collectionId");
-				switch (action) {
-					case "list-collections":
-						return ok(
-							await call(cfg, { path: "/api/knowledge/collections", query: { limit } }),
-						);
-					case "list-entries":
-						return ok(
-							await call(cfg, {
-								path: "/api/knowledge/entries",
-								query: { collectionId, limit },
-							}),
-						);
-					case "get-entry":
-						return ok(await call(cfg, { path: `/api/knowledge/entries/${str(args, "id")}` }));
-					case "search":
-						return ok(
-							await call(cfg, {
-								path: "/api/knowledge/search",
-								query: { q: str(args, "query"), collectionId, limit },
-							}),
-						);
-					case "revisions":
-						return ok(
-							await call(cfg, {
-								path: `/api/knowledge/entries/${str(args, "id")}/revisions`,
-								query: { limit },
-							}),
-						);
-					case "graph":
-						return ok(
-							await call(cfg, { path: `/api/knowledge/entries/${str(args, "id")}/graph` }),
-						);
-					case "tags":
-						return ok(await call(cfg, { path: "/api/knowledge/tags" }));
-					case "inbox-count":
-						return ok(await call(cfg, { path: "/api/knowledge/review-inbox/count" }));
-					default:
-						return fail(
-							`不认识的 action：${action}。可用：list-collections | list-entries | get-entry | search | revisions | graph | tags | inbox-count`,
-						);
-				}
+		case "nf_knowledge": {
+			const action = optStr(args, "action") ?? "list-collections";
+			const limit = num(args, "limit", 20);
+			const collectionId = optStr(args, "collectionId");
+			switch (action) {
+				case "list-collections":
+					return ok(await call(cfg, { path: "/api/knowledge/collections", query: { limit } }));
+				case "list-entries":
+					return ok(
+						await call(cfg, {
+							path: "/api/knowledge/entries",
+							query: { collectionId, limit },
+						}),
+					);
+				case "get-entry":
+					return ok(await call(cfg, { path: `/api/knowledge/entries/${str(args, "id")}` }));
+				case "search":
+					return ok(
+						await call(cfg, {
+							path: "/api/knowledge/search",
+							query: { q: str(args, "query"), collectionId, limit },
+						}),
+					);
+				case "revisions":
+					return ok(
+						await call(cfg, {
+							path: `/api/knowledge/entries/${str(args, "id")}/revisions`,
+							query: { limit },
+						}),
+					);
+				case "graph":
+					return ok(await call(cfg, { path: `/api/knowledge/entries/${str(args, "id")}/graph` }));
+				case "tags":
+					return ok(await call(cfg, { path: "/api/knowledge/tags" }));
+				case "inbox-count":
+					return ok(await call(cfg, { path: "/api/knowledge/review-inbox/count" }));
+				default:
+					return fail(
+						`不认识的 action：${action}。可用：list-collections | list-entries | get-entry | search | revisions | graph | tags | inbox-count`,
+					);
 			}
-			case "nf_schedule": {
-				const action = optStr(args, "action") ?? "list-tasks";
-				switch (action) {
-					case "list-tasks":
-						return ok(await call(cfg, { path: "/api/scheduled-tasks" }));
-					case "get-task": {
-						const id = str(args, "id");
-						// 任务详情与运行记录一起给，省一次调用
-						const [task, runs] = await Promise.all([
-							call(cfg, { path: `/api/scheduled-tasks/${id}` }),
-							call(cfg, { path: `/api/scheduled-tasks/${id}/runs` }).catch(() => null),
-						]);
-						return ok({ task, runs });
-					}
-					case "toggle-task":
-						return ok(
-							await call(cfg, {
-								method: "POST",
-								path: `/api/scheduled-tasks/${str(args, "id")}/toggle`,
-								body: { enabled: args["enabled"] !== false },
-								write: true,
-							}),
-						);
-					case "run-task":
-						return ok(
-							await call(cfg, {
-								method: "POST",
-								path: `/api/scheduled-tasks/${str(args, "id")}/run`,
-								write: true,
-							}),
-						);
-					case "list-routines": {
-						const projectId = optStr(args, "projectId");
-						return ok(
-							await call(cfg, {
-								path: projectId ? `/api/routines/project/${projectId}` : "/api/routines",
-							}),
-						);
-					}
-					case "toggle-routine": {
-						const projectId = optStr(args, "projectId");
-						const id = str(args, "id");
-						return ok(
-							await call(cfg, {
-								method: "POST",
-								path: projectId
-									? `/api/routines/project/${projectId}/${id}/toggle`
-									: `/api/routines/${id}/toggle`,
-								body: { enabled: args["enabled"] !== false },
-								write: true,
-							}),
-						);
-					}
-					case "get-global-prompt":
-						return ok(await call(cfg, { path: "/api/routines/global-prompt" }));
-					default:
-						return fail(
-							`不认识的 action：${action}。可用：list-tasks | get-task | toggle-task | run-task | list-routines | toggle-routine | get-global-prompt`,
-						);
+		}
+		case "nf_schedule": {
+			const action = optStr(args, "action") ?? "list-tasks";
+			switch (action) {
+				case "list-tasks":
+					return ok(await call(cfg, { path: "/api/scheduled-tasks" }));
+				case "get-task": {
+					const id = str(args, "id");
+					// 任务详情与运行记录一起给，省一次调用
+					const [task, runs] = await Promise.all([
+						call(cfg, { path: `/api/scheduled-tasks/${id}` }),
+						call(cfg, { path: `/api/scheduled-tasks/${id}/runs` }).catch(() => null),
+					]);
+					return ok({ task, runs });
 				}
+				case "toggle-task":
+					return ok(
+						await call(cfg, {
+							method: "POST",
+							path: `/api/scheduled-tasks/${str(args, "id")}/toggle`,
+							body: { enabled: args["enabled"] !== false },
+							write: true,
+						}),
+					);
+				case "run-task":
+					return ok(
+						await call(cfg, {
+							method: "POST",
+							path: `/api/scheduled-tasks/${str(args, "id")}/run`,
+							write: true,
+						}),
+					);
+				case "list-routines": {
+					const projectId = optStr(args, "projectId");
+					return ok(
+						await call(cfg, {
+							path: projectId ? `/api/routines/project/${projectId}` : "/api/routines",
+						}),
+					);
+				}
+				case "toggle-routine": {
+					const projectId = optStr(args, "projectId");
+					const id = str(args, "id");
+					return ok(
+						await call(cfg, {
+							method: "POST",
+							path: projectId
+								? `/api/routines/project/${projectId}/${id}/toggle`
+								: `/api/routines/${id}/toggle`,
+							body: { enabled: args["enabled"] !== false },
+							write: true,
+						}),
+					);
+				}
+				case "get-global-prompt":
+					return ok(await call(cfg, { path: "/api/routines/global-prompt" }));
+				default:
+					return fail(
+						`不认识的 action：${action}。可用：list-tasks | get-task | toggle-task | run-task | list-routines | toggle-routine | get-global-prompt`,
+					);
 			}
+		}
 		default:
 			return null;
 	}

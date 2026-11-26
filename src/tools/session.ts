@@ -1,7 +1,7 @@
 import { call } from "../api.ts";
-import { pickNarrator } from "./shared.ts";
 import type { NarratorRow } from "./shared.ts";
-import { S, str, optStr, num, ok, type ToolDef, type ToolHandler } from "./types.ts";
+import { pickNarrator } from "./shared.ts";
+import { num, ok, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
 
 /** session 模块的 8 个工具 */
 
@@ -87,106 +87,106 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 	// 各分支沿用了拆分前的写法，直接引用 cfg；这里解构一次，避免逐个改调用点
 	const { cfg } = ctx;
 	switch (name) {
-			case "nf_list": {
-				// 原样映射 GET /api/narrators 支持的查询参数，不自造 workspace 过滤。
-				const raw = (await call(cfg, {
-					path: "/api/narrators",
-					query: {
-						limit: num(args, "limit", 50),
-						projectId: optStr(args, "projectId"),
-						status: optStr(args, "status"),
-						sortBy: optStr(args, "sortBy"),
-						sortOrder: optStr(args, "sortOrder"),
-					},
-				})) as unknown[] | { items?: NarratorRow[] };
-				const items: NarratorRow[] = Array.isArray(raw) ? (raw as NarratorRow[]) : (raw.items ?? []);
-				const kind = optStr(args, "kind");
-				const filtered = kind
-					? items.filter((n) => (n.type ?? "").toLowerCase() === kind.toLowerCase())
-					: items;
-				const subCount = new Map<string, number>();
-				for (const n of items) {
-					const p = n.parentNarratorId;
-					if (p) subCount.set(p, (subCount.get(p) ?? 0) + 1);
-				}
-				return ok({
-					count: filtered.length,
-					narrators: filtered.map((n) => ({
-						...pickNarrator(n),
-						subagentCount: subCount.get(n.id) ?? 0,
-					})),
-				});
+		case "nf_list": {
+			// 原样映射 GET /api/narrators 支持的查询参数，不自造 workspace 过滤。
+			const raw = (await call(cfg, {
+				path: "/api/narrators",
+				query: {
+					limit: num(args, "limit", 50),
+					projectId: optStr(args, "projectId"),
+					status: optStr(args, "status"),
+					sortBy: optStr(args, "sortBy"),
+					sortOrder: optStr(args, "sortOrder"),
+				},
+			})) as unknown[] | { items?: NarratorRow[] };
+			const items: NarratorRow[] = Array.isArray(raw) ? (raw as NarratorRow[]) : (raw.items ?? []);
+			const kind = optStr(args, "kind");
+			const filtered = kind
+				? items.filter((n) => (n.type ?? "").toLowerCase() === kind.toLowerCase())
+				: items;
+			const subCount = new Map<string, number>();
+			for (const n of items) {
+				const p = n.parentNarratorId;
+				if (p) subCount.set(p, (subCount.get(p) ?? 0) + 1);
 			}
-			case "nf_get": {
-				return ok(await call(cfg, { path: `/api/narrators/${str(args, "id")}` }));
+			return ok({
+				count: filtered.length,
+				narrators: filtered.map((n) => ({
+					...pickNarrator(n),
+					subagentCount: subCount.get(n.id) ?? 0,
+				})),
+			});
+		}
+		case "nf_get": {
+			return ok(await call(cfg, { path: `/api/narrators/${str(args, "id")}` }));
+		}
+		case "nf_create": {
+			const body: Record<string, unknown> = { title: str(args, "title") };
+			for (const k of ["model", "systemPrompt", "permissionMode", "contextProjectId", "deviceId"]) {
+				const v = optStr(args, k);
+				if (v) body[k] = v;
 			}
-			case "nf_create": {
-				const body: Record<string, unknown> = { title: str(args, "title") };
-				for (const k of ["model", "systemPrompt", "permissionMode", "contextProjectId", "deviceId"]) {
-					const v = optStr(args, k);
-					if (v) body[k] = v;
-				}
-				const res = await call(cfg, { method: "POST", path: "/api/narrators", body, write: true });
-				const created = res as NarratorRow;
-				return ok({
-					created: true,
-					...pickNarrator(created),
-					next: created?.id
-						? `用 nf_send 给它发第一条任务：{id:"${created.id}", message:"..."}`
-						: undefined,
-				});
-			}
-			case "nf_stop": {
-				return ok(
-					await call(cfg, {
-						method: "POST",
-						path: `/api/narrators/${str(args, "id")}/interrupt`,
-						write: true,
-					}),
-				);
-			}
-			case "nf_set_model": {
-				const id = str(args, "id");
-				const model = str(args, "model");
-				const res = await call(cfg, {
-					method: "PATCH",
-					path: `/api/narrators/${id}/model`,
-					body: { model },
+			const res = await call(cfg, { method: "POST", path: "/api/narrators", body, write: true });
+			const created = res as NarratorRow;
+			return ok({
+				created: true,
+				...pickNarrator(created),
+				next: created?.id
+					? `用 nf_send 给它发第一条任务：{id:"${created.id}", message:"..."}`
+					: undefined,
+			});
+		}
+		case "nf_stop": {
+			return ok(
+				await call(cfg, {
+					method: "POST",
+					path: `/api/narrators/${str(args, "id")}/interrupt`,
 					write: true,
-				});
-				return ok({ updated: true, id, model, result: res });
-			}
-			case "nf_set_permission": {
-				const id = str(args, "id");
-				const permissionMode = str(args, "permissionMode");
-				const res = await call(cfg, {
-					method: "PATCH",
-					path: `/api/narrators/${id}/permission-mode`,
-					body: { permissionMode },
+				}),
+			);
+		}
+		case "nf_set_model": {
+			const id = str(args, "id");
+			const model = str(args, "model");
+			const res = await call(cfg, {
+				method: "PATCH",
+				path: `/api/narrators/${id}/model`,
+				body: { model },
+				write: true,
+			});
+			return ok({ updated: true, id, model, result: res });
+		}
+		case "nf_set_permission": {
+			const id = str(args, "id");
+			const permissionMode = str(args, "permissionMode");
+			const res = await call(cfg, {
+				method: "PATCH",
+				path: `/api/narrators/${id}/permission-mode`,
+				body: { permissionMode },
+				write: true,
+			});
+			return ok({ updated: true, id, permissionMode, result: res });
+		}
+		case "nf_retry": {
+			return ok(
+				await call(cfg, {
+					method: "POST",
+					path: `/api/narrators/${str(args, "id")}/retry`,
 					write: true,
-				});
-				return ok({ updated: true, id, permissionMode, result: res });
-			}
-			case "nf_retry": {
-				return ok(
-					await call(cfg, {
-						method: "POST",
-						path: `/api/narrators/${str(args, "id")}/retry`,
-						write: true,
-					}),
-				);
-			}
-			case "nf_continue": {
-				const body = optStr(args, "message");
-				return ok(
-					await call(cfg, {
-						method: "POST",
-						path: `/api/narrators/${str(args, "id")}/continue`,
-						...(body ? { body: { message: body } } : {}),
-						write: true,
-					}),
-				);
-			}
+				}),
+			);
+		}
+		case "nf_continue": {
+			const body = optStr(args, "message");
+			return ok(
+				await call(cfg, {
+					method: "POST",
+					path: `/api/narrators/${str(args, "id")}/continue`,
+					...(body ? { body: { message: body } } : {}),
+					write: true,
+				}),
+			);
+		}
 		default:
 			return null;
 	}

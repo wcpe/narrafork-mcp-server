@@ -1,5 +1,5 @@
 import { call } from "../api.ts";
-import { S, str, optStr, num, ok, fail, type ToolDef, type ToolHandler } from "./types.ts";
+import { fail, num, ok, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
 
 /** repo 模块的 4 个工具 */
 
@@ -75,167 +75,162 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 	// 各分支沿用了拆分前的写法，直接引用 cfg；这里解构一次，避免逐个改调用点
 	const { cfg } = ctx;
 	switch (name) {
-			case "nf_git": {
-				const id = str(args, "id");
-				const action = str(args, "action");
-				const body = (args.body as Record<string, unknown>) ?? undefined;
-				const query = (args.query as Record<string, string | number>) ?? undefined;
-				const WRITE_ACTIONS = new Set([
-					"commit",
-					"stash",
-					"checkout",
-					"push",
-					"fetch",
-					"reset",
-					"stage",
-					"unstage",
-					"discard",
-					"ai-commit-message",
-				]);
-				const READ_ACTIONS = new Set([
-					"workspace",
-					"status",
-					"line-stats",
-					"modifications",
-					"diff",
-					"stash-list",
-					"log",
-					"branches",
-				]);
-				let path: string;
-				if (action === "commits" || action === "commits-diff") {
-					const sha = str(args, "sha");
-					path = `/api/narrators/${id}/git/commits/${sha}${action === "commits-diff" ? "/diff" : ""}`;
-				} else if (action === "stage" || action === "unstage" || action === "discard") {
-					path = `/api/narrators/${id}/git/${action}`;
-				} else {
-					path = `/api/narrators/${id}/git/${action}`;
-				}
-				const isWrite = WRITE_ACTIONS.has(action);
-				if (
-					!isWrite &&
-					!READ_ACTIONS.has(action) &&
-					action !== "commits" &&
-					action !== "commits-diff"
-				) {
-					return fail(
-						`未知 action：${action}。可用：${[...READ_ACTIONS, ...WRITE_ACTIONS, "commits", "commits-diff"].join(", ")}`,
-					);
-				}
-				const res = await call(cfg, {
-					method: isWrite ? "POST" : "GET",
-					path,
-					...(body ? { body } : {}),
-					...(query ? { query } : {}),
-					write: isWrite,
-				});
-				return ok(res);
+		case "nf_git": {
+			const id = str(args, "id");
+			const action = str(args, "action");
+			const body = (args.body as Record<string, unknown>) ?? undefined;
+			const query = (args.query as Record<string, string | number>) ?? undefined;
+			const WRITE_ACTIONS = new Set([
+				"commit",
+				"stash",
+				"checkout",
+				"push",
+				"fetch",
+				"reset",
+				"stage",
+				"unstage",
+				"discard",
+				"ai-commit-message",
+			]);
+			const READ_ACTIONS = new Set([
+				"workspace",
+				"status",
+				"line-stats",
+				"modifications",
+				"diff",
+				"stash-list",
+				"log",
+				"branches",
+			]);
+			let path: string;
+			if (action === "commits" || action === "commits-diff") {
+				const sha = str(args, "sha");
+				path = `/api/narrators/${id}/git/commits/${sha}${action === "commits-diff" ? "/diff" : ""}`;
+			} else if (action === "stage" || action === "unstage" || action === "discard") {
+				path = `/api/narrators/${id}/git/${action}`;
+			} else {
+				path = `/api/narrators/${id}/git/${action}`;
 			}
-			case "nf_browser": {
-				const id = str(args, "id");
-				const action = str(args, "action");
-				const base = `/api/narrators/${id}/browser-sessions`;
-				switch (action) {
-					case "list":
-						return ok(await call(cfg, { path: base }));
-					case "screenshot": {
-						const sid = str(args, "sessionId");
-						return ok(await call(cfg, { path: `${base}/${sid}/screenshot` }));
-					}
-					case "interact": {
-						const sid = str(args, "sessionId");
-						return ok(
-							await call(cfg, {
-								method: "POST",
-								path: `${base}/${sid}/interact`,
-								body: (args.body as Record<string, unknown>) ?? {},
-								write: true,
-							}),
-						);
-					}
-					case "ttl": {
-						const sid = str(args, "sessionId");
-						return ok(
-							await call(cfg, {
-								method: "PATCH",
-								path: `${base}/${sid}/ttl`,
-								body: (args.body as Record<string, unknown>) ?? {},
-								write: true,
-							}),
-						);
-					}
-					case "close": {
-						const sid = str(args, "sessionId");
-						return ok(await call(cfg, { method: "DELETE", path: `${base}/${sid}`, write: true }));
-					}
-					case "stop-tracing": {
-						const sid = str(args, "sessionId");
-						return ok(
-							await call(cfg, {
-								method: "POST",
-								path: `${base}/${sid}/stop-tracing`,
-								write: true,
-							}),
-						);
-					}
-					default:
-						return fail("action 只能是 list|screenshot|interact|ttl|close|stop-tracing");
-				}
-			}
-			case "nf_outline": {
-				const action = str(args, "action");
-				const query = (args.query as Record<string, string | number>) ?? undefined;
-				switch (action) {
-					case "spaces":
-						return ok(await call(cfg, { path: "/api/outline/spaces" }));
-					case "pages": {
-						const sid = str(args, "spaceId");
-						return ok(
-							await call(cfg, { path: `/api/outline/spaces/${sid}/pages`, ...(query ? { query } : {}) }),
-						);
-					}
-					case "tree":
-						return ok(await call(cfg, { path: "/api/outline/tree", ...(query ? { query } : {}) }));
-					case "search": {
-						const q = optStr(args, "q");
-						if (!q) return fail("search 需要 q");
-						return ok(await call(cfg, { path: "/api/outline/search", query: { q } }));
-					}
-					case "resolve": {
-						const q = optStr(args, "q");
-						return ok(await call(cfg, { path: "/api/outline/resolve", ...(q ? { query: { q } } : {}) }));
-					}
-					case "blocks": {
-						const sid = str(args, "spaceId");
-						const bid = str(args, "blockId");
-						return ok(await call(cfg, { path: `/api/outline/spaces/${sid}/blocks/${bid}` }));
-					}
-					case "backlinks": {
-						const sid = str(args, "spaceId");
-						const bid = str(args, "blockId");
-						return ok(
-							await call(cfg, {
-								path: `/api/outline/spaces/${sid}/blocks/${bid}/backlinks`,
-							}),
-						);
-					}
-					case "history": {
-						const sid = str(args, "spaceId");
-						const bid = str(args, "blockId");
-						return ok(await call(cfg, { path: `/api/outline/spaces/${sid}/blocks/${bid}/history` }));
-					}
-					default:
-						return fail("action 只能是 spaces|pages|tree|search|resolve|blocks|backlinks|history");
-				}
-			}
-			case "nf_search": {
-				return ok(
-					await call(cfg, {
-						path: `/api/narrators/${str(args, "id")}/search`,
-						query: { q: str(args, "q"), limit: num(args, "limit", 60) },
-					}),
+			const isWrite = WRITE_ACTIONS.has(action);
+			if (!isWrite && !READ_ACTIONS.has(action) && action !== "commits" && action !== "commits-diff") {
+				return fail(
+					`未知 action：${action}。可用：${[...READ_ACTIONS, ...WRITE_ACTIONS, "commits", "commits-diff"].join(", ")}`,
 				);
 			}
+			const res = await call(cfg, {
+				method: isWrite ? "POST" : "GET",
+				path,
+				...(body ? { body } : {}),
+				...(query ? { query } : {}),
+				write: isWrite,
+			});
+			return ok(res);
+		}
+		case "nf_browser": {
+			const id = str(args, "id");
+			const action = str(args, "action");
+			const base = `/api/narrators/${id}/browser-sessions`;
+			switch (action) {
+				case "list":
+					return ok(await call(cfg, { path: base }));
+				case "screenshot": {
+					const sid = str(args, "sessionId");
+					return ok(await call(cfg, { path: `${base}/${sid}/screenshot` }));
+				}
+				case "interact": {
+					const sid = str(args, "sessionId");
+					return ok(
+						await call(cfg, {
+							method: "POST",
+							path: `${base}/${sid}/interact`,
+							body: (args.body as Record<string, unknown>) ?? {},
+							write: true,
+						}),
+					);
+				}
+				case "ttl": {
+					const sid = str(args, "sessionId");
+					return ok(
+						await call(cfg, {
+							method: "PATCH",
+							path: `${base}/${sid}/ttl`,
+							body: (args.body as Record<string, unknown>) ?? {},
+							write: true,
+						}),
+					);
+				}
+				case "close": {
+					const sid = str(args, "sessionId");
+					return ok(await call(cfg, { method: "DELETE", path: `${base}/${sid}`, write: true }));
+				}
+				case "stop-tracing": {
+					const sid = str(args, "sessionId");
+					return ok(
+						await call(cfg, {
+							method: "POST",
+							path: `${base}/${sid}/stop-tracing`,
+							write: true,
+						}),
+					);
+				}
+				default:
+					return fail("action 只能是 list|screenshot|interact|ttl|close|stop-tracing");
+			}
+		}
+		case "nf_outline": {
+			const action = str(args, "action");
+			const query = (args.query as Record<string, string | number>) ?? undefined;
+			switch (action) {
+				case "spaces":
+					return ok(await call(cfg, { path: "/api/outline/spaces" }));
+				case "pages": {
+					const sid = str(args, "spaceId");
+					return ok(
+						await call(cfg, { path: `/api/outline/spaces/${sid}/pages`, ...(query ? { query } : {}) }),
+					);
+				}
+				case "tree":
+					return ok(await call(cfg, { path: "/api/outline/tree", ...(query ? { query } : {}) }));
+				case "search": {
+					const q = optStr(args, "q");
+					if (!q) return fail("search 需要 q");
+					return ok(await call(cfg, { path: "/api/outline/search", query: { q } }));
+				}
+				case "resolve": {
+					const q = optStr(args, "q");
+					return ok(await call(cfg, { path: "/api/outline/resolve", ...(q ? { query: { q } } : {}) }));
+				}
+				case "blocks": {
+					const sid = str(args, "spaceId");
+					const bid = str(args, "blockId");
+					return ok(await call(cfg, { path: `/api/outline/spaces/${sid}/blocks/${bid}` }));
+				}
+				case "backlinks": {
+					const sid = str(args, "spaceId");
+					const bid = str(args, "blockId");
+					return ok(
+						await call(cfg, {
+							path: `/api/outline/spaces/${sid}/blocks/${bid}/backlinks`,
+						}),
+					);
+				}
+				case "history": {
+					const sid = str(args, "spaceId");
+					const bid = str(args, "blockId");
+					return ok(await call(cfg, { path: `/api/outline/spaces/${sid}/blocks/${bid}/history` }));
+				}
+				default:
+					return fail("action 只能是 spaces|pages|tree|search|resolve|blocks|backlinks|history");
+			}
+		}
+		case "nf_search": {
+			return ok(
+				await call(cfg, {
+					path: `/api/narrators/${str(args, "id")}/search`,
+					query: { q: str(args, "q"), limit: num(args, "limit", 60) },
+				}),
+			);
+		}
 		default:
 			return null;
 	}

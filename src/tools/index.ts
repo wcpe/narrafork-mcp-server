@@ -1,6 +1,4 @@
 import { ApiError } from "../api.ts";
-import type { Args, ToolCtx, ToolDef, ToolHandler, ToolResult } from "./types.ts";
-import { fail } from "./types.ts";
 import * as agent from "./agent.ts";
 import * as catalog from "./catalog.ts";
 import * as dispatch from "./dispatch.ts";
@@ -8,6 +6,8 @@ import * as env from "./env.ts";
 import * as message from "./message.ts";
 import * as repo from "./repo.ts";
 import * as session from "./session.ts";
+import type { Args, ToolCtx, ToolDef, ToolHandler, ToolResult } from "./types.ts";
+import { fail } from "./types.ts";
 import * as workspace from "./workspace.ts";
 
 export type { Args, ToolCtx, ToolDef, ToolHandler, ToolResult } from "./types.ts";
