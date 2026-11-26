@@ -22,6 +22,7 @@
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"smoke": "node --disable-warning=ExperimentalWarning src/smoke.ts",
+		"smoke:http": "node --disable-warning=ExperimentalWarning src/smoke-http.ts",
 		"build": "node scripts/build.mjs",
 		"serve": "node --disable-warning=ExperimentalWarning src/server.ts",
 		"cli": "node --disable-warning=ExperimentalWarning src/cli.ts",

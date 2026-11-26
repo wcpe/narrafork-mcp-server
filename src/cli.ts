@@ -37,13 +37,23 @@ const VERSION = "0.2.0";
  * skill 正文由构建脚本注入（见 scripts/build.mjs 的 define）。
  * 直接跑 src/cli.ts 时该常量不存在，因此用 typeof 保护，
  * 再退回读源码目录的 skills/。
+ *
+ * 每个 skill 一个常量（__BUNDLED_SKILL___<名字>），而不是一个大 map：
+ * map 字面量的键名要拼字符串，改错拼写只在运行时才炸；
+ * 独立常量让 esbuild 侧和读取侧都靠同一个字符串常量名对应，改名字会立刻对不上。
  */
-declare const __BUNDLED_SKILL__: string | undefined;
+declare const __BUNDLED_SKILL_ORCHESTRATOR__: string | undefined;
+declare const __BUNDLED_SKILL_CLI__: string | undefined;
 
-function bundledSkill(): string | null {
-	return typeof __BUNDLED_SKILL__ === "string" && __BUNDLED_SKILL__.length > 0
-		? __BUNDLED_SKILL__
-		: null;
+function bundledSkill(name: string): string | null {
+	const table: Record<string, string | undefined> = {
+		"narrafork-orchestrator":
+			typeof __BUNDLED_SKILL_ORCHESTRATOR__ === "string" ? __BUNDLED_SKILL_ORCHESTRATOR__ : undefined,
+		"narrafork-mcp-cli":
+			typeof __BUNDLED_SKILL_CLI__ === "string" ? __BUNDLED_SKILL_CLI__ : undefined,
+	};
+	const v = table[name];
+	return typeof v === "string" && v.length > 0 ? v : null;
 }
 
 /**
@@ -69,11 +79,210 @@ const USAGE = `narrafork-mcp —— 连接本地 NarraFork 的 MCP 客户端
   narrafork-mcp install <客户端> --mcp   同时写入 MCP 配置（会先备份原文件）
   narrafork-mcp install <客户端> --skill-only   只装 skill，不碰 MCP 配置
   narrafork-mcp install <客户端> --npx   配置里用 npx（需包已发布），默认用本地命令
-  narrafork-mcp serve              以 MCP stdio 方式运行（供客户端调用）
+  narrafork-mcp serve              以 MCP stdio 方式运行（供本地客户端调用）
+  narrafork-mcp serve --http       以 Streamable HTTP 方式运行（供 ChatGPT/Devin 等云上客户端）
+  narrafork-mcp serve --http --port 8787 --api-key <密钥>
+                                   指定端口与访问密钥（--api-key 也可用环境变量）
   narrafork-mcp tools              列出全部工具
   narrafork-mcp version            显示版本
   narrafork-mcp help               显示本帮助
+  narrafork-mcp help <命令>        查看某个命令的详细说明（也可用 <命令> --help）
+
+关于 --http 模式：
+  必须提供访问密钥（--api-key 或 NARRAFORK_HTTP_API_KEY），否则拒绝启动。
+  对外暴露需要 HTTPS，通常在前面挂 Cloudflare Tunnel / ngrok 之类的隧道。
+  远程模式默认禁用 nf_login / nf_mfa_verify，令牌请用 NARRAFORK_TOKEN 预置。
+  长任务工具在隧道下容易被中间层超时，建议改用 nf_status 轮询。
 `;
+
+/**
+ * 子命令级帮助。
+ *
+ * `narrafork-mcp help <命令>` 与 `narrafork-mcp <命令> --help` 都会走到这里。
+ * 之所以单独维护而不是从 USAGE 里切分：子命令需要讲清"为什么"和副作用，
+ * 一行摘要塞不下，而把这些细节全塞进 USAGE 会让主帮助变得不可读。
+ */
+const COMMAND_HELP: Record<string, string> = {
+	login: `narrafork-mcp login —— 登录 NarraFork
+
+用法：
+  narrafork-mcp login              交互式登录（密码隐藏输入，支持两步验证）
+  narrafork-mcp login --token <t>  直接用现成令牌
+
+交互式流程会依次问你：服务地址、用户名、密码。若账号开了两步验证，
+会再要一次 6 位验证码（或备用码）。
+
+为什么密码要交互式输入：命令行参数会进入 shell history 和 \`ps\` 输出，
+明文密码落在那两处等于泄漏。因此 --token 只用于令牌，不接受密码。
+
+令牌保存位置：配置目录下的 token.txt
+
+注意：令牌有 30 天绝对上限，从首次登录起算，自动续期也突破不了。
+`,
+
+	logout: `narrafork-mcp logout —— 登出
+
+清除本地令牌，并尝试吊销服务端会话。
+
+用法：
+  narrafork-mcp logout
+
+如果服务端已经连不上（例如 NarraFork 没在运行），本地令牌仍会被清除，
+只是吊销请求会失败——这种"本地清干净、服务端残留"的情况无实际风险，
+因为令牌本来就会在 30 天内过期。
+`,
+
+	status: `narrafork-mcp status —— 检查状态
+
+同时做三件事：显示配置、检查令牌寿命、验证连通性。
+
+用法：
+  narrafork-mcp status
+
+这是排障的起点。它会把下面这些一次说清：
+  - 配置目录与 baseUrl
+  - allowWrite 是否开启（默认关闭，只读）
+  - 令牌是否存在、还有多久到达 30 天上限
+  - NarraFork 是否在跑、能看到几个会话
+
+退出码：0 正常；1 连接失败；2 未登录或令牌失效。
+`,
+
+	renew: `narrafork-mcp renew —— 续期检查
+
+检查令牌寿命，临近 30 天上限时引导重新登录。
+
+用法：
+  narrafork-mcp renew
+
+令牌在使用中会自动滑动续期（剩余不足 3 天时），日常无需操作。
+但从首次登录起算满 30 天必须重新认证一次，任何续期都突破不了。
+
+如果缺少首次登录时间的记录，本命令会尝试依据令牌文件的时间补记一个近似值。
+`,
+
+	config: `narrafork-mcp config —— 显示配置
+
+用法：
+  narrafork-mcp config
+
+打印配置目录、config.json 路径、各项生效值，以及令牌的掩码形式。
+
+注意这里显示的是**实际生效值**，已经合并了优先级：
+真实环境变量 > .env.local > config.json > 默认值
+因此如果某项和你写在 config.json 里的不一样，就是被上层覆盖了。
+`,
+
+	set: `narrafork-mcp set —— 修改配置
+
+用法：
+  narrafork-mcp set <键> <值>
+
+可设置的键：
+  baseUrl     NarraFork 服务地址，必须以 http:// 或 https:// 开头
+  allowWrite  true/false，是否允许创建会话、发消息、停止、改模型
+  locale      en | zh-CN
+  timeoutMs   单次请求超时（毫秒）
+
+关于 allowWrite：默认是 false（只读）。开启后外部 AI 可以创建会话、
+发消息、执行终端与 git 操作。这不是疏漏，是安全默认值。
+
+如果某个键改不动，说明有环境变量在覆盖它——命令会明确告诉你是哪个。
+`,
+
+	install: `narrafork-mcp install —— 安装 skill 与 MCP 配置
+
+用法：
+  narrafork-mcp install [客户端]                 只装 skill，打印配置片段
+  narrafork-mcp install <客户端> --mcp           同时写入 MCP 配置（自动备份）
+  narrafork-mcp install <客户端> --skill-only    只装 skill，不碰 MCP 配置
+  narrafork-mcp install <客户端> --npx           配置里用 npx（需包已发布）
+  narrafork-mcp install <客户端> --local         配置里用本地命令（默认）
+
+客户端：claude / cursor / codex / vscode（省略时默认 claude）
+
+会安装两个 skill：
+  narrafork-orchestrator  教 agent 怎么用 nf_* 工具派活与验收
+  narrafork-mcp-cli       教 agent 怎么部署配置与排障
+
+写入 MCP 配置前一定先备份原文件；如果原文件不是合法 JSON，
+会中止而不覆盖，避免毁掉你已有的配置。
+
+--npx 与 --local 互斥。
+`,
+
+	serve: `narrafork-mcp serve —— 运行 MCP 服务
+
+两种形态，服务于两类不同的客户端：
+
+  本地客户端（Claude Code / Cursor / Codex / VS Code）
+    通过 stdio 通信，由客户端 fork 子进程拉起。
+      narrafork-mcp serve
+
+  云上客户端（ChatGPT / Devin 等）
+    它们拿不到本机 127.0.0.1，也没法 fork 子进程，只能连 HTTPS 端点。
+      narrafork-mcp serve --http --port 8787 --api-key <长随机串>
+
+HTTP 模式参数：
+  --port <n>           监听端口，默认 8787
+  --host <addr>        监听地址，默认 127.0.0.1
+  --path <p>           MCP 端点路径，默认 /mcp
+  --api-key <k>        访问密钥，必填，可重复传多个
+  --disable-tools <n>  额外禁用工具，可重复
+  --cors <origin>      允许的来源，可重复；* 表示全部
+  --max-body <bytes>   请求体上限，默认 4MB
+  --json-response      用 JSON 替代 SSE 返回
+
+关于访问密钥（重要）：
+  没有密钥时服务拒绝启动。这个服务背后挂着 nf_terminal（执行终端命令）
+  和 nf_git，无鉴权暴露到公网等于把宿主机 shell 交出去。
+  密钥也可以用环境变量 NARRAFORK_HTTP_API_KEY 提供（逗号分隔多个）。
+  短于 16 字符同样拒绝。
+
+生成一个密钥：
+  node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+
+远程模式的三个自动行为：
+  1. nf_login / nf_mfa_verify 被禁用
+     多客户端共享进程时，让任何客户端在线登录等于允许它把服务端令牌
+     覆盖成自己的账号。令牌应在部署时用 NARRAFORK_TOKEN 预置。
+  2. instructions 提示改用轮询
+     nf_wait_idle / nf_watch 同步等长任务，经隧道易被中间层超时切断。
+  3. /healthz 免鉴权
+     隧道存活探测通常不带令牌；MCP 端点本身始终需要密钥。
+
+暴露到公网需要 HTTPS，通常在前面挂隧道：
+  cloudflared tunnel --url http://127.0.0.1:8787
+  客户端填 https://<域名>/mcp，请求头带 Authorization: Bearer <密钥>
+`,
+
+	tools: `narrafork-mcp tools —— 列出工具
+
+用法：
+  narrafork-mcp tools
+
+打印全部 nf_* 工具的名称与描述摘要。
+
+注意这里列的是 stdio 模式下的完整工具集（50 个）。HTTP 模式会少两个：
+nf_login / nf_mfa_verify 在远程模式下被禁用，实际注册 48 个。
+`,
+
+	ping: `narrafork-mcp ping —— 快速探活
+
+用法：
+  narrafork-mcp ping
+
+最小化验证：取一次会话列表，确认服务在跑、令牌有效。
+比 status 更轻，适合脚本里当健康检查用。
+
+退出码：0 正常；1 失败；2 未登录。
+`,
+};
+
+/** 取子命令帮助；命令不存在时返回 null */
+function commandHelp(cmd: string): string | null {
+	return COMMAND_HELP[cmd] ?? null;
+}
 
 function mask(token: string): string {
 	if (!token) return "（无）";
@@ -498,14 +707,24 @@ const CLIENT_SPECS: Record<string, ClientSpec> = {
 	},
 };
 
-/** 从包目录读 bundled skill 内容（构建时已 inline 进单文件） */
-function readSkillSource(): string | null {
-	const inlined = bundledSkill();
+/**
+ * 随包分发的 skill 清单。
+ *
+ * 两个 skill 分工不同，缺一不可：
+ *   narrafork-orchestrator 用 nf_* 工具干活（装到被 NarraFork 接管的 agent）
+ *   narrafork-mcp-cli      部署、配置、排障（装到管这台机器的 agent）
+ * 只装前者时，agent 会用工具但不知道 HTTP 模式怎么开、令牌为什么过期。
+ */
+const SKILL_NAMES = ["narrafork-orchestrator", "narrafork-mcp-cli"] as const;
+
+/** 从包目录读某个 bundled skill 内容（构建时已 inline 进单文件） */
+function readSkillSource(name: string): string | null {
+	const inlined = bundledSkill(name);
 	if (inlined) return inlined;
 	// 未经过构建直接跑源码时，回退到读仓库里的 skills/
 	try {
 		const here = dirname(fileURLToPath(import.meta.url));
-		const candidate = join(here, "..", "skills", "narrafork-orchestrator", "SKILL.md");
+		const candidate = join(here, "..", "skills", name, "SKILL.md");
 		if (existsSync(candidate)) return readFileSync(candidate, "utf8");
 	} catch {
 		/* 读不到就返回 null，由调用方提示 */
@@ -588,10 +807,16 @@ function doInstall(args: string[]): number {
 		return 2;
 	}
 
-	const skillSrc = readSkillSource();
-	if (!skillSrc) {
-		console.error("找不到内置 skill 内容（打包时未包含 skills/）。请用 npm 安装正式包。");
-		return 1;
+	// 先读全部 skill 内容再动手写盘：任何一个缺失就整体中止，
+	// 避免只装了一半、agent 拿到残缺的说明
+	const sources = new Map<string, string>();
+	for (const name of SKILL_NAMES) {
+		const src = readSkillSource(name);
+		if (!src) {
+			console.error(`找不到内置 skill 内容（${name}）。打包时未包含 skills/，请用 npm 安装正式包。`);
+			return 1;
+		}
+		sources.set(name, src);
 	}
 
 	// 建目录并写入 skill。
@@ -603,11 +828,12 @@ function doInstall(args: string[]): number {
 		console.error(dirError);
 		return 1;
 	}
-	const skillDir = join2(skillsRoot, "narrafork-orchestrator");
-	const skillFile = join2(skillDir, "SKILL.md");
-	mkdirSync(skillDir, { recursive: true });
-	writeFileSync(skillFile, skillSrc, "utf8");
-	console.log(`已安装 skill：${skillFile}`);
+	for (const [name, src] of sources) {
+		const skillDir = join2(skillsRoot, name);
+		mkdirSync(skillDir, { recursive: true });
+		writeFileSync(join2(skillDir, "SKILL.md"), src, "utf8");
+		console.log(`已安装 skill：${join2(skillDir, "SKILL.md")}`);
+	}
 
 	if (skillOnly) {
 		console.log("\n（--skill-only：未改动 MCP 配置）");
@@ -660,7 +886,140 @@ function doInstall(args: string[]): number {
 	return 0;
 }
 
+/** 判断 serve 是否要跑 HTTP 模式 */
+function wantsHttpMode(): boolean {
+	const argv = process.argv.slice(3);
+	return argv.includes("--http") || argv.includes("--http=true");
+}
+
+/** 取多个同名参数的值，如 --api-key a --api-key b */
+function multiFlag(name: string): string[] {
+	const argv = process.argv.slice(3);
+	const out: string[] = [];
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i];
+		if (a === undefined) continue;
+		if (a === `--${name}`) {
+			const next = argv[i + 1];
+			if (next && !next.startsWith("--")) out.push(next);
+		} else if (a.startsWith(`--${name}=`)) {
+			out.push(a.slice(name.length + 3));
+		}
+	}
+	return out.filter((v) => v.trim() !== "");
+}
+
+/**
+ * HTTP 模式启动。
+ *
+ * 与 stdio 的关键差异：这里必须显式校验访问密钥——本服务背后挂着
+ * nf_terminal / nf_git，裸奔到公网等于交出宿主机 shell，所以没有
+ * "无鉴权直接启动"这个选项。
+ */
+async function doServeHttp(): Promise<number> {
+	// 延迟导入：stdio 用户不需要加载 http 相关代码
+	const { startHttpServer } = await import("./http.ts");
+	const { reloadConfig } = await import("./config.ts");
+
+	const cfg = reloadConfig();
+	const port = Number(flag("port") ?? "8787");
+	if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+		console.error(`端口不合法：${flag("port")}`);
+		return 2;
+	}
+
+	const host = flag("host") ?? "127.0.0.1";
+	const mcpPath = flag("path") ?? "/mcp";
+	if (!mcpPath.startsWith("/")) {
+		console.error(`路径必须以 / 开头：${mcpPath}`);
+		return 2;
+	}
+
+	// 密钥来源：命令行优先，其次环境变量（便于 systemd / docker 部署时不落盘）
+	const fromArgs = multiFlag("api-key");
+	const fromEnv = (process.env.NARRAFORK_HTTP_API_KEY ?? "")
+		.split(",")
+		.map((s) => s.trim())
+		.filter(Boolean);
+	const apiKeys = fromArgs.length > 0 ? fromArgs : fromEnv;
+
+	if (apiKeys.length === 0) {
+		console.error("拒绝启动：HTTP 模式必须设置访问密钥。");
+		console.error("");
+		console.error("这个服务背后挂着 nf_terminal（执行终端命令）和 nf_git，");
+		console.error("无鉴权暴露到公网等于把宿主机 shell 交出去。");
+		console.error("");
+		console.error("两种设置方式：");
+		console.error("  narrafork-mcp serve --http --api-key <长随机串>");
+		console.error("  NARRAFORK_HTTP_API_KEY=<长随机串> narrafork-mcp serve --http");
+		console.error("");
+		console.error(
+			`生成一个：node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`,
+		);
+		return 2;
+	}
+	if (apiKeys.some((k) => k.length < 16)) {
+		console.error("拒绝启动：访问密钥太短（至少 16 个字符）。短密钥可被暴力枚举。");
+		return 2;
+	}
+
+	const disabledTools = multiFlag("disable-tools");
+	const corsOrigins = multiFlag("cors");
+	const maxBodyBytes = Number(flag("max-body") ?? "0");
+	const enableJsonResponse = process.argv.slice(3).includes("--json-response");
+
+	const { url, toolCount, close } = await startHttpServer({
+		cfg,
+		host,
+		port,
+		path: mcpPath,
+		apiKeys,
+		disabledTools,
+		corsOrigins,
+		maxBodyBytes: Number.isFinite(maxBodyBytes) ? maxBodyBytes : 0,
+		enableJsonResponse,
+		log: (...parts: unknown[]) => {
+			console.error(`[narrafork-mcp] ${parts.map((p) => String(p)).join(" ")}`);
+		},
+	});
+
+	const token = resolveToken(cfg);
+	console.log(`MCP Streamable HTTP 已启动`);
+	console.log(`  监听      ${host}:${port}`);
+	console.log(`  端点      ${url}`);
+	console.log(`  健康检查  http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}/healthz`);
+	console.log(`  baseUrl   ${cfg.baseUrl}`);
+	console.log(`  工具      ${toolCount} 个`);
+	console.log(`  写操作    ${cfg.allowWrite ? "已允许" : "已禁用（只读）"}`);
+	console.log(`  令牌      ${token ? mask(token) : "缺失（任何调用都会返回 NO_TOKEN）"}`);
+	console.log(`  访问密钥  ${apiKeys.length} 个`);
+	if (disabledTools.length > 0) console.log(`  已禁用    ${disabledTools.join(", ")}`);
+	if (!token) {
+		console.log("");
+		console.log("警告：没有登录令牌。设置 NARRAFORK_TOKEN 环境变量或先运行 narrafork-mcp login。");
+	}
+	console.log("");
+	console.log("远程客户端配置：URL 填上面那个端点，请求头带 Authorization: Bearer <访问密钥>。");
+	console.log("暴露到公网需要 HTTPS，前面挂 Cloudflare Tunnel / ngrok 之类的隧道。");
+	console.log("");
+	console.log("按 Ctrl+C 停止。");
+
+	const shutdown = async () => {
+		console.log("\n正在停止…");
+		await close().catch(() => {});
+		process.exit(0);
+	};
+	process.on("SIGINT", () => void shutdown());
+	process.on("SIGTERM", () => void shutdown());
+
+	return new Promise<number>(() => {
+		/* 常驻，直到收到信号 */
+	});
+}
+
 async function doServe(): Promise<number> {
+	if (wantsHttpMode()) return await doServeHttp();
+
 	// 延迟到用时才导入，避免所有 CLI 子命令都拉起 stdio 协议层
 	await import("./server.ts");
 	return new Promise<number>(() => {
@@ -695,6 +1054,20 @@ function flag(name: string): string | undefined {
 async function main(): Promise<number> {
 	const cmd = process.argv[2];
 
+	/*
+	 * 子命令级帮助必须在任何实际动作之前拦下。
+	 *
+	 * 尤其是 `serve --help`：如果放过去，它会真的启动 stdio 服务并挂住等 stdin，
+	 * 用户只会看到一个"卡住不动"的进程。因此这里先判断再分发。
+	 */
+	if (cmd && (process.argv[3] === "--help" || process.argv[3] === "-h")) {
+		const page = commandHelp(cmd);
+		if (page) {
+			console.log(page);
+			return 0;
+		}
+	}
+
 	for (const note of takeMigrationReport()) {
 		console.log(`已从旧位置迁移配置：${note}`);
 	}
@@ -722,9 +1095,22 @@ async function main(): Promise<number> {
 			return doTools();
 		case "help":
 		case "--help":
-		case "-h":
+		case "-h": {
+			// `help <命令>` 显示该命令详情；不带参数则显示总览
+			const topic = process.argv[3];
+			if (topic) {
+				const page = commandHelp(topic);
+				if (page) {
+					console.log(page);
+					return 0;
+				}
+				console.error(`没有 \`${topic}\` 这个命令的帮助。`);
+				console.error(`可用：${Object.keys(COMMAND_HELP).join(", ")}`);
+				return 2;
+			}
 			console.log(USAGE);
 			return 0;
+		}
 		case "version":
 		case "--version":
 		case "-v":

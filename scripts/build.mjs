@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -23,11 +23,26 @@ mkdirSync(dirname(outfile), { recursive: true });
  * skill 内容随包分发。
  *
  * npm 包的 files 白名单只包含 bin/，因此 skills/ 不会以文件形式存在于
- * 安装后的包内。这里把 SKILL.md 读出来、作为字符串常量注入产物，
+ * 安装后的包内。这里把各 SKILL.md 读出来、作为字符串常量注入产物，
  * `install` 子命令才能把 skill 写到用户的 skills 目录。
+ *
+ * 与 src/cli.ts 的 SKILL_NAMES 必须保持一致；漏一个会在 install 时报
+ * "找不到内置 skill 内容"，因此这里缺文件就直接让构建失败。
  */
-const skillPath = resolve(root, "skills/narrafork-orchestrator/SKILL.md");
-const skillSource = readFileSync(skillPath, "utf8");
+const SKILLS = [
+	{ file: "narrafork-orchestrator", define: "__BUNDLED_SKILL_ORCHESTRATOR__" },
+	{ file: "narrafork-mcp-cli", define: "__BUNDLED_SKILL_CLI__" },
+];
+
+const skillDefines = {};
+for (const s of SKILLS) {
+	const p = resolve(root, "skills", s.file, "SKILL.md");
+	if (!existsSync(p)) {
+		console.error(`构建失败：缺少 skill 文件 ${p}`);
+		process.exit(1);
+	}
+	skillDefines[s.define] = JSON.stringify(readFileSync(p, "utf8"));
+}
 
 const result = await build({
 	entryPoints: [resolve(root, "src/cli.ts")],
@@ -48,7 +63,7 @@ const result = await build({
 	define: {
 		"process.env.NODE_ENV": '"production"',
 		// 注入 skill 正文；用 JSON.stringify 保证换行与引号被正确转义
-		__BUNDLED_SKILL__: JSON.stringify(skillSource),
+		...skillDefines,
 	},
 	metafile: true,
 });
