@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { type Config, testConfig } from "./config.ts";
 import { startHttpServer } from "./http.ts";
 import { REMOTE_DISABLED_TOOLS } from "./mcp.ts";
+import { TOOL_DEFS } from "./tools/index.ts";
 
 /**
  * Streamable HTTP 冒烟测试。
@@ -116,7 +117,20 @@ const handle = await startHttpServer({
 	log: () => {},
 });
 check("服务已监听", handle.url.includes("127.0.0.1"), handle.url);
-check("工具数为 50-2=48", handle.toolCount === 48, String(handle.toolCount));
+/**
+ * 只断言「远程模式比 stdio 少两个」，不写死具体数字。
+ *
+ * 之前这里写的是 48，工具集每扩一批就失效一次，而失败信息只显示
+ * "工具数是 57"——看起来像功能坏了，实际只是常量过期。
+ * 两条被禁用的工具（nf_login / nf_mfa_verify）才是真正要守的不变量。
+ */
+const stdioToolCount = TOOL_DEFS.length;
+const expectedRemote = stdioToolCount - 2;
+check(
+	`远程模式工具数 = stdio 数减 2（${stdioToolCount}-2=${expectedRemote}）`,
+	handle.toolCount === expectedRemote,
+	String(handle.toolCount),
+);
 
 const base = handle.url;
 
@@ -171,7 +185,7 @@ try {
 			name: string;
 		}[];
 		check("tools/list 返回 200", r.status === 200, String(r.status));
-		check("工具数量为 48", tools.length === 48, String(tools.length));
+		check("工具数量与注册数一致", tools.length === expectedRemote, String(tools.length));
 
 		const names = new Set(tools.map((t) => t.name));
 		check("包含核心工具 nf_ping", names.has("nf_ping"));
@@ -239,7 +253,7 @@ try {
 			{ apiKey: API_KEY, sessionId: second.sessionId },
 		);
 		const secondTools = ((secondList.body?.result as { tools?: unknown[] })?.tools ?? []).length;
-		check("第二个会话工具列表正常", secondTools === 48, String(secondTools));
+		check("第二个会话工具列表正常", secondTools === expectedRemote, String(secondTools));
 
 		// 原会话仍然可用，说明两个会话没有互相破坏
 		const firstAgain = await rpc(
