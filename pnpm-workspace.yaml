@@ -1,0 +1,4 @@
+# pnpm 11 起，构建脚本许可从 package.json 的 pnpm 字段移到这里。
+# esbuild 需要 postinstall 才能装好平台二进制，否则 build 会失败。
+allowBuilds:
+  esbuild: true

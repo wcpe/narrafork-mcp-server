@@ -1,0 +1,52 @@
+{
+	"name": "narrafork-mcp",
+	"version": "0.2.0",
+	"description": "连接本地 NarraFork 的 MCP 客户端：让任意支持 MCP 的 AI 应用管理你自己的 NarraFork 会话",
+	"type": "module",
+	"bin": {
+		"narrafork-mcp": "bin/narrafork-mcp.mjs"
+	},
+	"files": [
+		"bin/",
+		"README.md",
+		"ARCHITECTURE.md",
+		"CHANGELOG.md"
+	],
+	"engines": {
+		"node": ">=22.5"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check",
+		"lint:fix": "biome check --write",
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"smoke": "node --disable-warning=ExperimentalWarning src/smoke.ts",
+		"build": "node scripts/build.mjs",
+		"serve": "node --disable-warning=ExperimentalWarning src/server.ts",
+		"cli": "node --disable-warning=ExperimentalWarning src/cli.ts",
+		"check": "pnpm run typecheck && pnpm run lint && pnpm run test",
+		"prepack": "pnpm run build",
+		"prepublishOnly": "pnpm run check && pnpm run smoke"
+	},
+	"keywords": [
+		"mcp",
+		"model-context-protocol",
+		"narrafork",
+		"ai",
+		"agent"
+	],
+	"license": "MIT",
+	"dependencies": {
+		"@modelcontextprotocol/sdk": "^1.32.2",
+		"zod": "^4.6.7"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.9",
+		"@types/node": "^22.20.7",
+		"esbuild": "^0.28.2",
+		"typescript": "~5.9",
+		"vitest": "^5.1.2"
+	},
+	"packageManager": "pnpm@11.22.0"
+}

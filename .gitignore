@@ -14,6 +14,10 @@ node_modules/
 bin/
 *.tgz
 
+# 包管理器：只用 pnpm，npm 锁文件不入库（避免两个锁文件并存产生歧义）
+package-lock.json
+yarn.lock
+
 # 临时与测试产物
 .tmp/
 
