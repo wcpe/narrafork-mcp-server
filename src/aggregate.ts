@@ -242,22 +242,45 @@ export const AGGREGATES: AggregateDef[] = [
 	{
 		name: "nf_ui",
 		description:
-			"界面布局。action=workspace 管理工作区 | folder 管理侧边栏文件夹 | " +
-			"browser 浏览器会话 | outline 大纲 | context 上下文明细。这些只影响界面，不影响执行。",
+			"界面与交互。" +
+			"工作区/文件夹/浏览器/大纲/上下文：action=workspace | folder | browser | outline | context；" +
+			"端口预览：previewExpose 暴露本机端口 | previewList | previewClose；" +
+			"附件：attachSave | attachAdopt | attachList | attachGet | attachRemove | attachClear；" +
+			"GUI 桌面（Xvfb 虚拟显示）：guiStart | guiStop | guiStatus | guiScreenshot | " +
+			"guiClick | guiType | guiKey | guiOpen | guiWindows。" +
+			"GUI 需 allowShell；附件写需 allowFsWrite；端口预览需先 expose。",
 		actions: {
+			// 界面布局
 			workspace: "nf_workspace",
 			folder: "nf_folder",
 			browser: "nf_browser",
 			outline: "nf_outline",
 			context: "nf_context",
+			// 端口预览
+			previewExpose: "nf_preview",
+			previewList: "nf_preview",
+			previewClose: "nf_preview",
+			// 附件
+			attachSave: "nf_attachment",
+			attachAdopt: "nf_attachment",
+			attachList: "nf_attachment",
+			attachGet: "nf_attachment",
+			attachRemove: "nf_attachment",
+			attachClear: "nf_attachment",
+			// GUI
+			guiStart: "nf_gui",
+			guiStop: "nf_gui",
+			guiStatus: "nf_gui",
+			guiScreenshot: "nf_gui",
+			guiClick: "nf_gui",
+			guiType: "nf_gui",
+			guiKey: "nf_gui",
+			guiOpen: "nf_gui",
+			guiWindows: "nf_gui",
 		},
 		sharedProps: {
-			id: { type: "string", description: "目标 id（会话/工作区/文件夹，视 action 而定）" },
-			action2: {
-				type: "string",
-				description:
-					"内层子操作：workspace 用 list/get/create/...，folder 用 list/create/...，browser 用 list/screenshot/...",
-			},
+			id: { type: "string", description: "目标 id（会话/工作区/文件夹/附件）" },
+			action2: { type: "string", description: "内层子操作：workspace/folder/browser 各自的动作" },
 			title: { type: "string" },
 			detail: { type: "boolean", description: "workspace list 用" },
 			sessionId: { type: "string", description: "browser 用" },
@@ -267,6 +290,26 @@ export const AGGREGATES: AggregateDef[] = [
 			folderId: { type: "string" },
 			sourceKey: { type: "string" },
 			targetKey: { type: "string" },
+			// 预览
+			port: { type: "number", description: "previewExpose 用：要暴露的端口" },
+			prefix: { type: "string", description: "previewClose 用" },
+			label: { type: "string", description: "previewExpose 用：说明" },
+			ttlMs: { type: "number", description: "previewExpose 用：存活毫秒" },
+			// 附件
+			name: { type: "string", description: "attachSave 用：附件名" },
+			content: { type: "string", description: "attachSave 用：内容" },
+			path: { type: "string", description: "attachAdopt / guiScreenshot 用：路径" },
+			// GUI
+			display: { type: "string", description: "gui 用：显示号，默认 :99" },
+			width: { type: "number", description: "guiStart 用" },
+			height: { type: "number", description: "guiStart 用" },
+			base64: { type: "boolean", description: "guiScreenshot 直接返回 base64" },
+			x: { type: "number", description: "guiClick 用" },
+			y: { type: "number", description: "guiClick 用" },
+			button: { type: "number", description: "guiClick 用：1左 2中 3右" },
+			text: { type: "string", description: "guiType 用" },
+			key: { type: "string", description: "guiKey 用，如 ctrl+c" },
+			target: { type: "string", description: "guiOpen 用：http/https 链接" },
 		},
 	},
 	{
@@ -363,6 +406,36 @@ function consumesAction(tool: string): boolean {
  *
  * 返回 null 表示这个 action 不认识，调用方应回一个列出可用 action 的错误。
  */
+/**
+ * 带前缀的 action → 内层真实 action。
+ *
+ * nf_ui 把端口预览、附件、GUI 都挂了进来，为了不产生歧义用了前缀
+ * （`guiStart` 而不是 `start`——后者与 workspace 的 action 撞名）。
+ * 前缀只是工具面上的区分，落到内层工具时必须还原成它自己的 action 名。
+ */
+const ACTION_PREFIX_MAP: Record<string, Record<string, string>> = {
+	nf_ui: {
+		previewExpose: "expose",
+		previewList: "list",
+		previewClose: "close",
+		attachSave: "save",
+		attachAdopt: "adopt",
+		attachList: "list",
+		attachGet: "get",
+		attachRemove: "remove",
+		attachClear: "clear",
+		guiStart: "start",
+		guiStop: "stop",
+		guiStatus: "status",
+		guiScreenshot: "screenshot",
+		guiClick: "click",
+		guiType: "type",
+		guiKey: "key",
+		guiOpen: "open",
+		guiWindows: "windows",
+	},
+};
+
 export function resolveAggregate(
 	name: string,
 	args: Record<string, unknown>,
@@ -383,6 +456,17 @@ export function resolveAggregate(
 			continue;
 		}
 		out[k] = v;
+	}
+
+	/*
+	 * 带前缀的 action 要还原成内层工具认识的写法。
+	 *
+	 * 例如 nf_ui 的 `guiStart` 落到 nf_gui 时必须是 `action:"start"`。
+	 * 不还原的话内层会收到 `guiStart` 并按未知 action 报错。
+	 */
+	const mapped = ACTION_PREFIX_MAP[name]?.[action];
+	if (mapped !== undefined && out.action === undefined) {
+		out.action = mapped;
 	}
 
 	/*

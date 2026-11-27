@@ -1,8 +1,22 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { call } from "../api.ts";
 import { login, mfaVerify } from "../auth.ts";
-import type { Config } from "../config.ts";
+import { CONFIG_PATH, type Config } from "../config.ts";
 import { globFiles, grepFiles } from "../filesearch.ts";
+import {
+	checkGuiDeps,
+	click,
+	inspectWindows,
+	listGui,
+	openTarget,
+	screenshot,
+	screenshotBase64,
+	sendKey,
+	startGui,
+	stopGui,
+	typeText,
+} from "../gui.ts";
 import { buildHelp } from "../help.ts";
 import {
 	appendTo,
@@ -17,6 +31,7 @@ import {
 	statPath,
 	writeWhole,
 } from "../localfs.ts";
+import { closePreview, createAttachmentStore, exposePort, listPreviews } from "../preview.ts";
 import {
 	execCommand,
 	killProcess,
@@ -234,6 +249,157 @@ async function handleFs(action: string, args: Record<string, unknown>, cfg: Conf
 			return await fsWriteActions("rename", args, cfg);
 		default:
 			return fail(`未处理的会话动作：${action}`);
+	}
+}
+
+/** nf_preview 的总入口 */
+async function handlePreview(action: string, args: Record<string, unknown>, cfg: Config) {
+	switch (action) {
+		case "expose": {
+			const port = num(args, "port");
+			const entry = exposePort(port, {
+				ttlMs: optNum(args, "ttlMs"),
+				label: optStr(args, "label"),
+			});
+			// 拼出客户端可直接用的绝对地址。base 从配置的 HTTP 端口推，
+			// 外部部署（隧道）时调用方需要把它换成自己的公网域名。
+			const localBase = `http://${cfg.httpHost === "0.0.0.0" ? "127.0.0.1" : cfg.httpHost}:${cfg.httpPort}`;
+			return ok({
+				exposed: true,
+				port,
+				prefix: entry.prefix,
+				path: `/${entry.prefix}/`,
+				localUrl: `${localBase}/${entry.prefix}/`,
+				expiresAt: new Date(entry.expiresAt).toISOString(),
+				note:
+					"客户端访问时请把 localUrl 的协议与主机换成它连 MCP 用的那个（例如隧道域名），" +
+					"并带上同一个 Authorization: Bearer 令牌——预览通道同样需要鉴权。",
+			});
+		}
+		case "list":
+			return ok({
+				count: listPreviews().length,
+				previews: listPreviews().map((e) => ({
+					...e,
+					expiresAt: new Date(e.expiresAt).toISOString(),
+				})),
+			});
+		case "close":
+			return ok(closePreview(optStr(args, "prefix")));
+		default:
+			return fail(`不认识的 action：${action}。可用：expose | list | close`);
+	}
+}
+
+/** nf_attachment 的总入口 */
+async function handleAttachment(action: string, args: Record<string, unknown>, cfg: Config) {
+	const store = createAttachmentStore(join(CONFIG_PATH.replace(/config\.json$/, ""), "attachments"));
+	switch (action) {
+		case "save": {
+			if (!cfg.allowFsWrite) {
+				return fail("附件写操作被禁用。运行 `narrafork-mcp set allowFsWrite true` 才允许写入。");
+			}
+			const meta = await store.save(str(args, "name"), str(args, "content", false));
+			return ok(meta);
+		}
+		case "adopt": {
+			if (!cfg.allowFsWrite) {
+				return fail("附件写操作被禁用。运行 `narrafork-mcp set allowFsWrite true` 才允许写入。");
+			}
+			return ok(await store.adopt(str(args, "path")));
+		}
+		case "list":
+			return ok({ attachments: await store.list() });
+		case "get": {
+			const got = store.readStream(str(args, "id"));
+			if (!got) return fail(`没有 id 为 ${str(args, "id")} 的附件`);
+			const chunks: Buffer[] = [];
+			for await (const c of got.stream) chunks.push(c as Buffer);
+			const buf = Buffer.concat(chunks);
+			return ok({
+				id: str(args, "id"),
+				name: got.meta.name,
+				sizeBytes: buf.length,
+				base64: buf.toString("base64"),
+			});
+		}
+		case "remove":
+			return ok(await store.remove(str(args, "id")));
+		case "clear":
+			return ok(await store.clear());
+		default:
+			return fail(`不认识的 action：${action}。可用：save | adopt | list | get | remove | clear`);
+	}
+}
+
+/** nf_gui 的总入口 */
+async function handleGui(action: string, args: Record<string, unknown>, cfg: Config) {
+	// GUI 操作会在本机起进程、驱动输入，风险与命令执行同级，共用 allowShell
+	if (!cfg.allowShell) {
+		return fail(
+			"GUI 操作被禁用。运行 `narrafork-mcp set allowShell true` 才允许启动虚拟显示与输入注入。" +
+				"它与命令执行共用同一个开关，因为两者都能直接改变这台机器的状态。",
+		);
+	}
+
+	const display = optStr(args, "display");
+	switch (action) {
+		case "start": {
+			const s = await startGui({
+				width: optNum(args, "width"),
+				height: optNum(args, "height"),
+				display,
+			});
+			return ok({
+				started: true,
+				display: s.display,
+				pid: s.pid,
+				size: `${s.width}x${s.height}`,
+				shotDir: s.dir,
+			});
+		}
+		case "stop":
+			return ok(await stopGui(display));
+		case "status": {
+			const deps = await checkGuiDeps();
+			return ok({
+				sessions: listGui().map((s) => ({
+					display: s.display,
+					pid: s.pid,
+					size: `${s.width}x${s.height}`,
+					uptimeMs: Date.now() - s.startedAt,
+				})),
+				deps: { xvfb: !!deps.xvfb, xdotool: !!deps.xdotool, import: !!deps.import },
+				missing: deps.missing,
+				hint: deps.missing.length > 0 ? "sudo apt install xvfb xdotool imagemagick" : undefined,
+			});
+		}
+		case "screenshot":
+			if (args["base64"] === true) {
+				return ok(await screenshotBase64({ display }));
+			}
+			return ok(await screenshot({ display, path: optStr(args, "path") }));
+		case "click":
+			return ok(
+				await click({
+					x: num(args, "x"),
+					y: num(args, "y"),
+					button: (optNum(args, "button") ?? 1) as 1 | 2 | 3,
+					display,
+				}),
+			);
+		case "type":
+			return ok(await typeText({ text: str(args, "text"), display }));
+		case "key":
+			return ok(await sendKey({ key: str(args, "key"), display }));
+		case "open":
+			return ok(await openTarget({ target: str(args, "target"), display }));
+		case "windows":
+			return ok(await inspectWindows({ display }));
+		default:
+			return fail(
+				`不认识的 action：${action}。可用：start | stop | status | screenshot | click | type | key | open | windows`,
+			);
 	}
 }
 
@@ -619,6 +785,62 @@ export const defs: ToolDef[] = [
 		}),
 	},
 	{
+		name: "nf_preview",
+		description:
+			"端口预览：把本机某个端口挂到 MCP 服务的 HTTP 入口下，外部客户端就能直接访问。" +
+			"典型用法：会话起了 dev server（vite / 5173、spring / 8080），用 expose 拿到一个带随机前缀的 URL。" +
+			"action=expose 暴露端口 | list 列出已暴露 | close 撤销（不传 prefix 则全部撤销）。" +
+			"只有显式 expose 过的端口可访问，前缀随机且带 TTL。",
+		inputSchema: S({
+			action: { type: "string", description: "expose | list | close" },
+			port: { type: "number", description: "expose 用：要暴露的本机端口" },
+			label: { type: "string", description: "expose 用：便于辨认的说明" },
+			ttlMs: { type: "number", description: "expose 用：存活毫秒，默认 2 小时" },
+			prefix: { type: "string", description: "close 用：撤销哪一个；省略则全部撤销" },
+		}),
+	},
+	{
+		name: "nf_attachment",
+		description:
+			"附件管理：上传内容或登记本机文件，供后续引用与下载。" +
+			"action=save 保存一段文本/二进制为附件 | adopt 把本机已有文件登记为附件 | " +
+			"list 列出全部附件 | get 读附件内容（base64）| remove 删除 | clear 清空。" +
+			"附件存在 MCP 配置目录下的 attachments/，不散落在用户路径里。",
+		inputSchema: S({
+			action: { type: "string", description: "save | adopt | list | get | remove | clear" },
+			name: { type: "string", description: "save 用：附件名" },
+			content: { type: "string", description: "save 用：文本内容" },
+			path: { type: "string", description: "adopt 用：本机文件路径（须在主目录内）" },
+			id: { type: "string", description: "get/remove 用：附件 id" },
+		}),
+	},
+	{
+		name: "nf_gui",
+		description:
+			"GUI 桌面：一个受管的虚拟显示（Xvfb），可用于截图、点击、键盘输入。" +
+			"action=start 启动虚拟显示（默认 :99，与既有桌面隔离）| stop 停止 | status 查状态与依赖 | " +
+			"screenshot 截图（返回路径，或 base64 直接可看）| click 点击坐标 | type 输入文本 | " +
+			"key 发送按键（如 ctrl+c）| open 打开 http/https 链接 | windows 列出窗口与几何。" +
+			"依赖 Xvfb / xdotool / imagemagick，缺依赖时会明确提示安装命令。",
+		inputSchema: S({
+			action: {
+				type: "string",
+				description: "start | stop | status | screenshot | click | type | key | open | windows",
+			},
+			display: { type: "string", description: "显示号，默认 :99" },
+			width: { type: "number", description: "start 用：宽，默认 1280" },
+			height: { type: "number", description: "start 用：高，默认 800" },
+			path: { type: "string", description: "screenshot 用：保存路径；省略则自动命名" },
+			base64: { type: "boolean", description: "screenshot 用：直接返回 base64 内容" },
+			x: { type: "number", description: "click 用：横坐标" },
+			y: { type: "number", description: "click 用：纵坐标" },
+			button: { type: "number", description: "click 用：1 左 | 2 中 | 3 右" },
+			text: { type: "string", description: "type 用：要输入的文本" },
+			key: { type: "string", description: "key 用：按键组合，如 ctrl+c" },
+			target: { type: "string", description: "open 用：http/https 链接" },
+		}),
+	},
+	{
 		name: "nf_sysinfo",
 		description:
 			"探测本机环境：操作系统、CPU、内存、磁盘剩余、常用路径，以及 node/java/gradle/" +
@@ -845,6 +1067,15 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 		}
 		case "nf_shell": {
 			return await handleShell(optStr(args, "action") ?? "exec", args, cfg);
+		}
+		case "nf_preview": {
+			return await handlePreview(optStr(args, "action") ?? "list", args, cfg);
+		}
+		case "nf_attachment": {
+			return await handleAttachment(optStr(args, "action") ?? "list", args, cfg);
+		}
+		case "nf_gui": {
+			return await handleGui(optStr(args, "action") ?? "status", args, cfg);
 		}
 		case "nf_sysinfo": {
 			return ok(await collectSystemInfo());

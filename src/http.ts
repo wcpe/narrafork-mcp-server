@@ -1,8 +1,15 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+	createServer,
+	type IncomingMessage,
+	request,
+	type Server,
+	type ServerResponse,
+} from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Config } from "./config.ts";
 import { createMcpServer, enabledToolCount } from "./mcp.ts";
+import { buildProxyTarget, matchPreview, type PreviewEntry } from "./preview.ts";
 
 /**
  * Streamable HTTP 模式的 MCP 服务。
@@ -16,6 +23,57 @@ import { createMcpServer, enabledToolCount } from "./mcp.ts";
  * 一旦露出公网就等于交出宿主机器。
  * 因此这里强制要求 Bearer 令牌，没有"无鉴权"模式可选。
  */
+
+/**
+ * 把预览请求转发到本机目标端口。
+ *
+ * 为什么用 http.request 而不是 fetch：需要原样透传方法、头、请求体，
+ * 且要支持流式响应——dev server 的 HMR 与 SSE 都是长连接，fetch 会把
+ * 整个响应缓冲下来，等于把实时性丢掉。
+ *
+ * 逐跳头部（connection / transfer-encoding 等）不转发，由 Node 自己管。
+ */
+function proxyPreview(
+	entry: PreviewEntry,
+	rest: string,
+	req: IncomingMessage,
+	res: ServerResponse,
+): void {
+	const target = buildProxyTarget(entry, rest, req.headers);
+
+	const upstream = request(
+		{
+			host: target.host,
+			port: target.port,
+			method: req.method,
+			path: target.path,
+			headers: target.headers,
+		},
+		(up) => {
+			// 透传状态码与响应头，但去掉逐跳字段
+			const headers = { ...up.headers };
+			delete headers.connection;
+			delete headers["transfer-encoding"];
+			res.writeHead(up.statusCode ?? 502, headers);
+			up.pipe(res);
+		},
+	);
+
+	upstream.on("error", (err) => {
+		// 目标端口没在监听是最常见的情况，给出可操作的提示而不是裸露的 ECONNREFUSED
+		if (!res.headersSent) {
+			sendJson(res, 502, {
+				error: "preview_upstream_failed",
+				message: `无法连接到 127.0.0.1:${entry.port}：${err.message}。确认那个端口上的服务已经启动。`,
+			});
+		} else {
+			res.end();
+		}
+	});
+
+	// 请求体直接管道过去，避免缓冲大上传
+	req.pipe(upstream);
+}
 
 export interface HttpServeOptions {
 	cfg: Config;
@@ -225,8 +283,30 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 			return;
 		}
 
+		/*
+		 * 端口预览：形如 /<16位hex前缀>/<rest> 的请求转发到本机某个端口。
+		 *
+		 * 放在 MCP 端点判断之前，因为预览路径与 MCP 路径是并列的两类入口。
+		 * 鉴权仍然必需——预览通道能访问 dev server，那也是本机资源，
+		 * 不能因为"路径不同"就跳过令牌检查。
+		 */
+		const preview = matchPreview(url.pathname);
+		if (preview) {
+			const presentedKey = extractToken(req);
+			if (!presentedKey || !apiKeys.some((k) => safeEqual(k, presentedKey))) {
+				res.setHeader("www-authenticate", 'Bearer realm="narrafork-mcp-preview"');
+				sendJson(res, 401, { error: "unauthorized", message: "预览通道同样需要访问令牌" });
+				return;
+			}
+			proxyPreview(preview.entry, preview.rest, req, res);
+			return;
+		}
+
 		if (url.pathname !== path) {
-			sendJson(res, 404, { error: "not_found", message: `未知路径，MCP 端点是 ${path}` });
+			sendJson(res, 404, {
+				error: "not_found",
+				message: `未知路径。MCP 端点是 ${path}；端口预览需先 nf_preview expose 得到带前缀的地址`,
+			});
 			return;
 		}
 

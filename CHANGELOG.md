@@ -14,6 +14,35 @@
 
 ### 新增
 
+- **命令执行策略：与 NarraFork 配置同步 + 不可绕过的内置硬拒绝**
+  `nf_shell` 是能跑任意命令的入口，光有 `allowShell` 开关不够——NarraFork 的 `commandBlacklist` / `commandWhitelist` **默认是空的**，只跟着它走等于毫无过滤
+  - 内置硬拒绝（**任何配置都放不行**）：`rm` 全系、`dd`、`mkfs`、`fdisk`、`wipefs`、`chmod -R`、`chown -R`、`shutdown` / `reboot` / `poweroff`、`insmod` / `rmmod`、fork bomb 等。执行一次就无法回滚，且几乎不可能是善意调用方的本意
+  - 读 `~/.narrafork/settings.json` 的 `agent.commandBlacklist` / `commandWhitelist`，语义**完全对齐** NarraFork：按空白分词、逐 token glob、黑名单优先、白名单非空则要求全部命中。匹配语义不一致会让调用方猜不透「为什么会话能跑而 MCP 不能」
+  - `sudo` / `env` / `nohup` 前缀会被剥掉，`sudo rm -rf /` 仍命中内置规则
+  - 不展开 `$VAR`，所以 `rm -rf $HOME` 里的变量不会被替换成真实路径——判定偏保守（宁可误拒）
+  - 策略检查接在 `execCommand` 与 `startBackground` **两者的任何执行动作之前**
+  - 30 秒策略缓存，改配置后无需重启即可生效
+- **端口预览 `nf_ui.preview*`**
+  会话起的 dev server 外部看不到。现在可以挂到 MCP 的 HTTP 入口下：`previewExpose({port})` 拿到 `/<随机前缀>/` 地址
+  - 只有显式 expose 过的端口可访问；前缀随机、带 TTL（默认 2 小时）
+  - 只转发到 `127.0.0.1`，不接受目标主机参数，因此无法被诱导探测内网
+  - **预览通道同样需要 Bearer 令牌**——它能访问本机服务，不能因路径不同就跳过鉴权
+  - 用 `http.request` 而非 fetch：要支持流式响应，HMR 与 SSE 都是长连接
+- **附件 `nf_ui.attach*`**
+  `save` / `adopt` / `list` / `get`（base64）/ `remove` / `clear`。存在配置目录的 `attachments/`，不散落在用户路径里。`adopt` 走与 `nf_files` 同一套主目录边界检查
+- **GUI 桌面 `nf_ui.gui*`**
+  受管的虚拟显示，可截图、点击、键盘输入、开链接、列窗口
+  - 起独立 Xvfb（默认 `:99`），**不接管**机器上已有的 `:1`——接管会让我们与用户的桌面互相干扰
+  - 等 X socket 就绪才返回，不靠固定 sleep
+  - 缺 Xvfb / xdotool / imagemagick 时给出明确的 apt 安装命令，而不是静默失败
+  - `open` 只放行 http/https：`file://` 能读本机任意文件，等于绕过所有路径校验
+  - 与命令执行共用 `allowShell`：两者都能直接改变机器状态
+- **代码风格强制检查**
+  之前 `pnpm run lint` 通过是**假的**：`biome.json` 的 schema 版本写着 2.3.4，实际 CLI 是 2.6.9，biome 检查 0 个文件后返回 0
+  - 迁移配置；`files.includes` 从白名单改为显式排除（白名单会漏掉新目录），但只针对代码文件——`**` 会把 Markdown 也纳入，biome 会重写表格破坏文档
+  - `lint` 改为 `--error-on-warnings`：警告也失败。3 个长期挂着的 `useOptionalChain` 一并修掉
+  - 三层门禁：`lint:strict`（脚本）/ `.githooks/pre-commit`（只查暂存文件）/ `check`（类型+风格+测试）
+  - 钩子只检查暂存内容：检查整个工作区会因无关的未完成文件而阻塞，逼人用 `--no-verify` 绕过
 - **默认只暴露 8 个聚合工具（52 → 8，目录 30K → 8.8K 字符）**
   上一版把工具从 59 压到 52，但真正的成本不是字符数，而是**工具槽位的数量**：一半工具只占 200-500 字符，却各自需要一个条目才能被认识。52 个仍然需要"探索"
   - 按功能域收成 8 个：`nf_session`（13 个 action）· `nf_monitor`（13）· `nf_files`（11）· `nf_env`（11）· `nf_ui`（5）· `nf_admin`（5）· `nf_batch`（2）· `nf_agent`（1）

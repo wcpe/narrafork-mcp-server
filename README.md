@@ -86,6 +86,77 @@ narrafork-mcp restart
 | `write` / `edit` | 已实测可用 |
 | `delete` / `mkdir` / `rename` | 需 NarraFork ≥ 0.9.16 |
 
+### 命令执行与策略
+
+独立的 `allowShell` 开关（默认关闭）：
+
+```bash
+narrafork-mcp set allowShell true
+narrafork-mcp restart
+```
+
+**它与 `allowFsWrite` 分开是有意的**：文件写错可以回滚，`rm -rf` 不行。
+
+执行入口是 `nf_shell` 的 `exec` / `bgStart` / `bgList` / `bgOutput` / `kill`。`exec` 默认走 `execFile` 直接跑、不经 shell——`; rm -rf /` 在非 shell 模式下只是个普通参数。需要管道时显式 `shell:true`。
+
+**策略两层，第二层不可绕过**：
+
+1. **内置硬拒绝** —— `rm` 全系、`dd`、`mkfs`、`fdisk`、`wipefs`、`chmod -R`、`chown -R`、`shutdown` / `reboot` / `poweroff`、`insmod` / `rmmod`、fork bomb 等。**任何配置都放不行**，因为它们执行一次就无法回滚，几乎不可能是善意调用方的本意。
+2. **NarraFork 配置** —— 读 `~/.narrafork/settings.json` 的 `agent.commandBlacklist` / `commandWhitelist`，语义完全对齐：
+
+```json
+{
+  "agent": {
+    "commandBlacklist": [{ "pattern": "git push", "denyPrompt": "禁止推送" }],
+    "commandWhitelist": [{ "pattern": "git *" }, { "pattern": "npm *" }]
+  }
+}
+```
+
+按空白分词、逐 token glob（`*` 匹配任意）、黑名单优先、白名单非空则要求全部命中。与 NarraFork 保持同一套匹配语义很重要——两处行为不一致会让调用方猜不透「为什么会话能跑而 MCP 不能」。
+
+`sudo` / `env` / `nohup` 前缀会被剥掉，所以 `sudo rm -rf /` 仍命中内置规则。**不展开 `$VAR`**，因此 `rm -rf $HOME` 里的变量不会被替换成真实路径——判定偏保守，宁可误拒。
+
+### 端口预览
+
+会话起的 dev server 外部看不到。挂到 MCP 的 HTTP 入口下：
+
+```bash
+nf_ui {action:"previewExpose", port:5173, label:"vite"}
+→ /<随机前缀>/   http://127.0.0.1:8787/<前缀>/
+```
+
+- 只有显式 expose 过的端口可访问；前缀随机、带 TTL（默认 2 小时）
+- 只转发到 `127.0.0.1`，不接受目标主机参数，无法被诱导探测内网
+- **预览通道同样需要 Bearer 令牌**——它能访问本机服务，不能因路径不同就跳过鉴权
+- 挂隧道时把 `localUrl` 的主机换成你的公网域名
+
+### GUI 桌面
+
+```bash
+nf_ui {action:"guiStart"}          # 起独立 Xvfb（默认 :99）
+nf_ui {action:"guiScreenshot"}     # 截图
+nf_ui {action:"guiClick", x:100, y:100}
+nf_ui {action:"guiType", text:"hello"}
+nf_ui {action:"guiOpen", target:"https://example.com"}
+```
+
+需要 `Xvfb` / `xdotool` / `imagemagick`（Debian：`sudo apt install xvfb xdotool imagemagick`）。缺依赖时会直接给出这条命令，不会静默失败。
+
+**用独立显示（`:99`）而不接管机器上已有的 `:1`**：接管会让我们与用户的桌面互相干扰。`guiOpen` 只放行 http/https——`file://` 能读本机任意文件，等于绕过所有路径校验。
+
+GUI 与命令执行共用 `allowShell`：两者都能直接改变机器状态。
+
+### 附件
+
+```bash
+nf_ui {action:"attachSave", name:"note.txt", content:"..."}
+nf_ui {action:"attachList"}
+nf_ui {action:"attachGet", id:"..."}     # 返回 base64
+```
+
+存在配置目录的 `attachments/`，不散落在用户路径里。`attachAdopt` 可登记本机已有文件，走与 `nf_files` 同一套主目录边界检查。
+
 ### 危险反思强制显式选择
 NarraFork 的会话有个 `dangerReflectionOverride` 字段，控制 `reset` / `push` / 删除这类不可逆操作执行前是否强制模型先反思。服务端接受六种值：
 
@@ -435,12 +506,34 @@ narrafork-mcp set allowWrite true
 ```bash
 pnpm run build        # 打包成单文件 bin/narrafork-mcp.mjs
 pnpm run smoke        # 冒烟测试（29 项，不依赖网络）
-pnpm run smoke:http   # HTTP 模式冒烟测试（自带服务，随机端口）
-pnpm run test         # 单元测试（56 项）
-pnpm run check        # typecheck + lint + test
+pnpm run smoke:http   # HTTP 模式冒烟测试（30 项，自带服务，随机端口）
+pnpm run test         # 单元测试（163 项）
+pnpm run check        # typecheck + lint:strict + test（提交前应通过）
+pnpm run lint         # 格式与风格检查（警告也算失败）
+pnpm run lint:fix     # 自动修复可修的部分
 pnpm run serve        # 直接从源码以 MCP stdio 运行
 pnpm run cli -- --help   # 从源码跑 CLI
 ```
+
+### 格式与风格是强制的
+
+`pnpm run lint` 用 `--error-on-warnings`：**0 error 且 0 warning** 才算通过。这不是洁癖——仓库里曾出现过 `biome.json` 的 schema 版本与实际 CLI 不匹配，biome 检查 0 个文件后返回 0，让"lint 通过"长期是假的。
+
+三层门禁：
+
+| 入口 | 检查范围 |
+|---|---|
+| `pnpm run lint:strict` | 全项目代码文件 |
+| `.githooks/pre-commit` | **只查暂存文件**，不因无关的未完成改动阻塞 |
+| `pnpm run check` | 类型 + 风格 + 全部测试 |
+
+新克隆后启用钩子：
+
+```bash
+pnpm run hooks:install
+```
+
+钩子只检查暂存内容是有意的：检查整个工作区会因无关文件而不通过，逼人用 `--no-verify` 绕过，门禁就废了。
 
 改动 `skills/` 下的内容后必须重新 `pnpm run build`——skill 正文在构建时被 inline 进产物。`smoke:http` 不需要真实 NarraFork，它把 baseUrl 指向不可达地址，验证的是协议层与鉴权，不是业务逻辑。
 

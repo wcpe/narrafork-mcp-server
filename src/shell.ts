@@ -4,6 +4,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import {
+	type CommandPolicy,
+	evaluatePolicy,
+	loadNarraForkPolicy,
+	tokenizeShellCommand,
+} from "./cmdpolicy.ts";
 import { assertWritable, resolveUserPath } from "./localfs.ts";
 
 /**
@@ -30,6 +36,45 @@ import { assertWritable, resolveUserPath } from "./localfs.ts";
  */
 
 const run = promisify(execFile);
+
+/** 策略缓存：settings.json 不常改，每次执行都读文件没必要 */
+let policyCache: { policy: CommandPolicy; at: number } | null = null;
+const POLICY_TTL_MS = 30_000;
+
+/** 取当前生效的命令策略（带 30 秒缓存） */
+export function currentPolicy(settingsPath?: string): CommandPolicy {
+	const now = Date.now();
+	if (!settingsPath && policyCache && now - policyCache.at < POLICY_TTL_MS) {
+		return policyCache.policy;
+	}
+	const policy = loadNarraForkPolicy(settingsPath);
+	if (!settingsPath) policyCache = { policy, at: now };
+	return policy;
+}
+
+/** 清缓存（配置改完后让新规则立即生效） */
+export function invalidatePolicyCache(): void {
+	policyCache = null;
+}
+
+/**
+ * 在执行前做策略判定。
+ *
+ * 抛错而不是返回 false：调用方必须显式处理拒绝原因，不能默默当成"命令没输出"。
+ */
+function assertAllowed(command: string, args: string[], viaShell: boolean): void {
+	const tokens = viaShell
+		? tokenizeShellCommand(args.length > 0 ? `${command} ${args.join(" ")}` : command)
+		: [command, ...args];
+	const decision = evaluatePolicy(tokens, currentPolicy());
+
+	if (decision.decision === "deny") {
+		throw new Error(`命令被拒绝执行：${decision.reason}`);
+	}
+	if (decision.decision === "unmatched") {
+		throw new Error(decision.reason);
+	}
+}
 
 /** exec 结果 */
 export interface ExecResult {
@@ -66,6 +111,10 @@ export interface ExecOptions {
  */
 export async function execCommand(opts: ExecOptions): Promise<ExecResult> {
 	const started = Date.now();
+	// 策略检查必须在任何执行动作之前——包括解析 cwd 之前，
+	// 因为即使是非法 cwd 也不该先暴露"这个命令能跑"的信息。
+	assertAllowed(opts.command, opts.args ?? [], opts.shell === true);
+
 	const cwd = opts.cwd ? assertWritable(opts.cwd) : resolveUserPath("~");
 	const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? 60_000, 1000), 600_000);
 	const maxBytes = opts.maxBytes ?? 256 * 1024;
@@ -184,6 +233,9 @@ export async function startBackground(
 	args: string[] = [],
 	cwd?: string,
 ): Promise<BackgroundProcess> {
+	// 后台启动同样要过策略：否则 `bgStart({command:"rm",args:["-rf","/"]})` 就绕过了 exec 的检查
+	assertAllowed(command, args, false);
+
 	const { openSync } = await import("node:fs");
 	const dir = await mkdtemp(join(tmpdir(), "nf-proc-"));
 	const logFile = join(dir, "out.log");

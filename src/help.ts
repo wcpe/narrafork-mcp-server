@@ -102,7 +102,15 @@ export const HELP_GROUPS: HelpGroup[] = [
 	{
 		title: "工程操作",
 		purpose: "git、浏览器、大纲、上下文",
-		tools: ["nf_git", "nf_browser", "nf_outline", "nf_context"],
+		tools: [
+			"nf_git",
+			"nf_browser",
+			"nf_outline",
+			"nf_context",
+			"nf_preview",
+			"nf_attachment",
+			"nf_gui",
+		],
 	},
 	{
 		title: "工作区与侧栏",
