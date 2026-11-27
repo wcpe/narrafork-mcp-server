@@ -11,10 +11,12 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { callAdmin, resolveAdminToken, type SessionInfo } from "./admin.ts";
 import { ApiError, call } from "./api.ts";
 import { login, logout, mfaVerify } from "./auth.ts";
 import { BUNDLED_SKILL_NAMES, readBundledSkill } from "./bundled.ts";
 import {
+	CONFIG_DIR,
 	CONFIG_PATH,
 	type Config,
 	clearToken,
@@ -92,7 +94,10 @@ const USAGE = `narrafork-mcp —— 连接本地 NarraFork 的 MCP 客户端
   narrafork-mcp stop               停止后台 HTTP 服务
   narrafork-mcp restart            重启（配置改动后用）
   narrafork-mcp status             查看 HTTP 服务与登录状态
-  narrafork-mcp key                打印访问密钥；key --rotate 轮换密钥
+  narrafork-mcp key                打印访问密钥；key --rotate 轮换并立即生效（踢掉旧会话）
+  narrafork-mcp sessions           列出当前连接的 MCP 会话
+  narrafork-mcp kick <会话 id>     踢出指定会话
+  narrafork-mcp allow              白名单管理：list / enable / disable / add / remove
   narrafork-mcp set httpPort 8787  改监听端口（还有 httpHost / httpPath / httpApiKey）
   narrafork-mcp tools              列出全部工具
   narrafork-mcp version            显示版本
@@ -1150,6 +1155,7 @@ async function doServeHttp(fromStart = false): Promise<number> {
 		apiKeys,
 		disabledTools,
 		issuer: flag("issuer") ?? (cfg.httpIssuer || undefined),
+		configDir: CONFIG_DIR,
 		corsOrigins,
 		maxBodyBytes: Number.isFinite(maxBodyBytes) ? maxBodyBytes : 0,
 		enableJsonResponse,
@@ -1408,7 +1414,7 @@ function tokenAgeMsForPidfile(): number | null {
 }
 
 /** 打印或轮换访问密钥 */
-function doKey(cfg: Config, rotate: boolean): number {
+async function doKey(cfg: Config, rotate: boolean): Promise<number> {
 	const existing = resolveHttpKey(cfg);
 	if (!rotate) {
 		if (!existing) {
@@ -1421,6 +1427,30 @@ function doKey(cfg: Config, rotate: boolean): number {
 		return 0;
 	}
 
+	/*
+	 * 优先走管理通道：服务在跑时，热轮换才能真正生效。
+	 *
+	 * 只改文件是不够的——apiKeys 是服务进程内存里的状态，改文件后
+	 * 旧密钥仍然可用，直到重启。这正是之前的行为，也是本次要修的问题。
+	 */
+	const admin = await callAdmin<{ key: string }>(
+		CONFIG_DIR,
+		resolveAdminToken(CONFIG_DIR),
+		"POST",
+		"/key/rotate",
+	);
+
+	if (admin.ok && admin.data?.key) {
+		console.log("访问密钥已轮换（运行中的服务已同步，无需重启）：");
+		console.log(`  ${admin.data.key}`);
+		console.log(`  保存于 ${cfg.httpKeyFile}（权限 0600）`);
+		console.log("");
+		console.log("旧密钥已立即失效，已建立的 MCP 会话已全部断开。");
+		console.log("请在所有客户端更新密钥后重连。");
+		return 0;
+	}
+
+	// 服务没在跑：只落盘，下次启动时生效
 	const next = generateHttpKey();
 	saveHttpKey(cfg, next);
 	console.log("访问密钥已轮换：");
@@ -1428,9 +1458,153 @@ function doKey(cfg: Config, rotate: boolean): number {
 	console.log(`  保存于 ${cfg.httpKeyFile}（权限 0600）`);
 	if (readPid() !== null) {
 		console.log("");
-		console.log("⚠ 正在运行的进程仍持有旧密钥，需要执行 narrafork-mcp restart 才会生效。");
+		console.log(`⚠ 服务在运行但管理通道不可用：${admin.error ?? "未知原因"}`);
+		console.log("  密钥只在下次启动时生效。可用 narrafork-mcp restart 立即应用。");
+	} else {
+		console.log("");
+		console.log("服务当前未运行，密钥将在下次启动时生效。");
 	}
 	return 0;
+}
+
+/** 列出当前连接的 MCP 会话 */
+async function doSessions(): Promise<number> {
+	const r = await callAdmin<{ sessions: SessionInfo[] }>(
+		CONFIG_DIR,
+		resolveAdminToken(CONFIG_DIR),
+		"GET",
+		"/sessions",
+	);
+	if (!r.ok) {
+		console.error(`无法获取会话列表：${r.error}`);
+		return 1;
+	}
+	const list = r.data?.sessions ?? [];
+	if (list.length === 0) {
+		console.log("当前没有已连接的 MCP 会话。");
+		return 0;
+	}
+	const now = Date.now();
+	const fmtAge = (ms: number): string => {
+		const s = Math.floor(ms / 1000);
+		if (s < 60) return `${s}秒`;
+		if (s < 3600) return `${Math.floor(s / 60)}分`;
+		if (s < 86400) return `${Math.floor(s / 3600)}小时`;
+		return `${Math.floor(s / 86400)}天`;
+	};
+	console.log(`${list.length} 个已连接的 MCP 会话：\n`);
+	for (const s of list) {
+		const name = s.clientName || "(未报名字)";
+		const ver = s.clientVersion ? ` v${s.clientVersion}` : "";
+		console.log(`  ${name}${ver}`);
+		console.log(`    会话    ${s.sessionId}`);
+		console.log(`    来源    ${s.remoteAddress}${s.allowlisted ? "" : "  [不在白名单]"}`);
+		console.log(
+			`    已连    ${fmtAge(now - s.createdAt)}    最近活动 ${fmtAge(now - s.lastSeen)}前    工具调用 ${s.toolCalls} 次`,
+		);
+	}
+	console.log("\n踢出某个会话：narrafork-mcp kick <会话 id>");
+	return 0;
+}
+
+/** 踢出指定会话 */
+async function doKick(sessionId: string): Promise<number> {
+	if (!sessionId) {
+		console.error("用法：narrafork-mcp kick <会话 id>");
+		console.error("会话 id 可用 narrafork-mcp sessions 查看。");
+		return 2;
+	}
+	const r = await callAdmin<{ kicked: boolean }>(
+		CONFIG_DIR,
+		resolveAdminToken(CONFIG_DIR),
+		"POST",
+		"/kick",
+		{ sessionId },
+	);
+	if (!r.ok) {
+		console.error(`踢出失败：${r.error}`);
+		return 1;
+	}
+	console.log(`已踢出会话 ${sessionId}。客户端下次请求会收到 404，需要重新 initialize。`);
+	return 0;
+}
+
+/** 白名单管理 */
+async function doAllow(rest: string[]): Promise<number> {
+	const token = resolveAdminToken(CONFIG_DIR);
+	const sub = rest[0] ?? "list";
+
+	if (sub === "list" || rest.length === 0) {
+		const r = await callAdmin<{ enabled: boolean; entries: string[] }>(
+			CONFIG_DIR,
+			token,
+			"GET",
+			"/allowlist",
+		);
+		if (!r.ok) {
+			console.error(`无法读取白名单：${r.error}`);
+			return 1;
+		}
+		const { enabled, entries } = r.data ?? { enabled: false, entries: [] };
+		console.log(`白名单：${enabled ? "已启用（仅列表内客户端可连接）" : "未启用（全部放行）"}`);
+		if (entries.length === 0) {
+			console.log("  （空）");
+		} else {
+			for (const e of entries) console.log(`  ${e}`);
+		}
+		if (!enabled) {
+			console.log("\n启用后，只有列表内的客户端名或来源 IP 才能建立会话：");
+			console.log("  narrafork-mcp allow enable");
+		}
+		return 0;
+	}
+
+	if (sub === "enable" || sub === "disable") {
+		const r = await callAdmin(CONFIG_DIR, token, "POST", "/allowlist/enabled", {
+			enabled: sub === "enable",
+		});
+		if (!r.ok) {
+			console.error(`操作失败：${r.error}`);
+			return 1;
+		}
+		console.log(
+			sub === "enable"
+				? "白名单已启用：只有列表内的客户端能建立新会话。已建立的会话不受影响。"
+				: "白名单已关闭：所有持有有效密钥的客户端都可连接。",
+		);
+		return 0;
+	}
+
+	if (sub === "add" || sub === "remove") {
+		const entry = rest[1];
+		if (!entry) {
+			console.error(`用法：narrafork-mcp allow ${sub} <客户端名或来源 IP>`);
+			console.error("客户端名取自 initialize 的 clientInfo.name，可用 narrafork-mcp sessions 查看。");
+			return 2;
+		}
+		const r = await callAdmin<{ enabled: boolean; entries: string[] }>(
+			CONFIG_DIR,
+			token,
+			"POST",
+			sub === "add" ? "/allowlist/add" : "/allowlist/remove",
+			{ entry },
+		);
+		if (!r.ok) {
+			console.error(`操作失败：${r.error}`);
+			return 1;
+		}
+		console.log(`已${sub === "add" ? "加入" : "移出"}白名单：${entry}`);
+		const { enabled, entries } = r.data ?? { enabled: false, entries: [] };
+		if (!enabled) {
+			console.log("\n注意：白名单当前未启用，此条目暂不生效。执行 narrafork-mcp allow enable 开启。");
+		}
+		console.log(`当前条目（${entries.length}）：${entries.join(", ") || "（空）"}`);
+		return 0;
+	}
+
+	console.error(`不认识的 allow 子命令：${sub}`);
+	console.error("可用：list | enable | disable | add <名字> | remove <名字>");
+	return 2;
 }
 
 async function doPing(cfg: Config): Promise<number> {
@@ -1502,7 +1676,13 @@ async function main(): Promise<number> {
 		case "restart":
 			return await doRestart(cfg0);
 		case "key":
-			return doKey(cfg0, process.argv.slice(3).includes("--rotate"));
+			return await doKey(cfg0, process.argv.slice(3).includes("--rotate"));
+		case "sessions":
+			return await doSessions();
+		case "kick":
+			return await doKick(process.argv[3] ?? "");
+		case "allow":
+			return await doAllow(process.argv.slice(3));
 		case "ping":
 			return await doPing(cfg0);
 		case "tools":

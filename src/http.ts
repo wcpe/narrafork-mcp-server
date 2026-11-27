@@ -6,7 +6,9 @@ import {
 	type Server,
 	type ServerResponse,
 } from "node:http";
+import { join } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { generateAndPersistKey, resolveAdminToken, startAdminServer } from "./admin.ts";
 import type { Config } from "./config.ts";
 import { createMcpServer, enabledToolCount } from "./mcp.ts";
 import { buildWwwAuthenticate, createOAuthServer, isOAuthPath } from "./oauth.ts";
@@ -96,6 +98,12 @@ export interface HttpServeOptions {
 	 * 部署时应显式配置。
 	 */
 	issuer?: string;
+	/**
+	 * 配置目录。给出时会在其中创建 unix socket 管理通道，
+	 * 供 CLI 执行 sessions / kick / key --rotate / allow 等命令。
+	 * 省略则不开管理通道（例如测试里不需要）。
+	 */
+	configDir?: string;
 	/** 允许的 CORS 来源；空数组表示不加 CORS 头 */
 	corsOrigins: string[];
 	/** 单次请求体的最大字节数，默认 4MB */
@@ -115,6 +123,45 @@ interface Session {
 	transport: StreamableHTTPServerTransport;
 	server: ReturnType<typeof createMcpServer>;
 	lastSeen: number;
+	/** 建立时刻，用于 admin 列出的"连了多久" */
+	createdAt: number;
+	/** 客户端自报名字（initialize 的 clientInfo.name）；未初始化时为空 */
+	clientName: string;
+	clientVersion?: string;
+	/** 来源地址；隧道后面通常是 127.0.0.1 或代理地址 */
+	remoteAddress: string;
+	/** 该会话发起过多少次工具调用，用于识别滥用 */
+	toolCalls: number;
+	/** 建立时是否命中白名单 */
+	allowlisted: boolean;
+}
+
+/** 从请求体判断是不是 tools/call，用于统计工具调用次数 */
+function isToolCall(body: unknown): boolean {
+	if (!body || typeof body !== "object") return false;
+	const method = (body as { method?: unknown }).method;
+	return method === "tools/call";
+}
+
+/** 从 initialize 参数里取客户端自报的名字 */
+function extractClientInfo(body: unknown): { name: string; version?: string } {
+	if (!body || typeof body !== "object") return { name: "" };
+	const params = (body as { params?: unknown }).params;
+	if (!params || typeof params !== "object") return { name: "" };
+	const info = (params as { clientInfo?: unknown }).clientInfo;
+	if (!info || typeof info !== "object") return { name: "" };
+	const name = (info as { name?: unknown }).name;
+	const version = (info as { version?: unknown }).version;
+	return {
+		name: typeof name === "string" ? name : "",
+		...(typeof version === "string" ? { version } : {}),
+	};
+}
+
+/** 把 ::ffff:127.0.0.1 这类 IPv4-mapped 地址归一，便于白名单匹配 */
+function normalizeRemote(addr: string | undefined): string {
+	if (!addr) return "unknown";
+	return addr.replace(/^::ffff:/, "");
 }
 
 const DEFAULT_MAX_BODY = 4 * 1024 * 1024;
@@ -186,9 +233,35 @@ function sendRpcError(res: ServerResponse, status: number, code: number, message
 }
 
 export function createHttpServer(opts: HttpServeOptions): Server {
-	const { cfg, path, apiKeys, log } = opts;
+	const { cfg, path, log } = opts;
+	/*
+	 * 密钥改为可变：admin 通道要能热轮换而不重启进程。
+	 * 用 let + 整体替换而不是 push，避免旧密钥残留在数组里继续被接受。
+	 */
+	let apiKeys = [...opts.apiKeys];
+
+	/*
+	 * 白名单。
+	 *
+	 * 默认 enabled=false 全放行——直接强制会让现有客户端全部连不上。
+	 * 这是刻意的：收紧是显式动作（allow enable），不是升级后的默认行为。
+	 * 条目按客户端名（clientInfo.name）或来源 IP 匹配，任一命中即可。
+	 */
+	const allowlist = { enabled: false, entries: new Set<string>() };
+
+	function allowlistSnapshot(): { enabled: boolean; entries: string[] } {
+		return { enabled: allowlist.enabled, entries: [...allowlist.entries].sort() };
+	}
+
+	function isAllowlisted(clientName: string, remoteAddress: string): boolean {
+		if (!allowlist.enabled) return true;
+		if (allowlist.entries.has(clientName)) return true;
+		if (allowlist.entries.has(remoteAddress)) return true;
+		return false;
+	}
 	const maxBody = opts.maxBodyBytes > 0 ? opts.maxBodyBytes : DEFAULT_MAX_BODY;
 	const sessions = new Map<string, Session>();
+	const startedAt = Date.now();
 
 	// 会话清理：客户端异常断开时不会有 DELETE 请求，只能靠空闲超时兜底
 	const SESSION_IDLE_MS = 30 * 60 * 1000;
@@ -263,7 +336,12 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 	 * session id 由 SDK 在 initialize 响应时生成，因此登记动作放在
 	 * onsessioninitialized 回调里——那一刻才拿得到真实 id。
 	 */
-	async function openSession(): Promise<Session> {
+	async function openSession(meta: {
+		remoteAddress: string;
+		clientName: string;
+		clientVersion?: string;
+		allowlisted: boolean;
+	}): Promise<Session> {
 		let session: Session | null = null;
 		const server = createMcpServer({
 			cfg,
@@ -278,7 +356,7 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 				if (!session) return;
 				session.lastSeen = Date.now();
 				sessions.set(sid, session);
-				log(`新会话 ${sid}`);
+				log(`新会话 ${sid}（${session.clientName || "未报名字"} @ ${session.remoteAddress}）`);
 			},
 		});
 		transport.onclose = () => {
@@ -286,7 +364,17 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 			if (sid) sessions.delete(sid);
 		};
 		await server.connect(transport);
-		session = { transport, server, lastSeen: Date.now() };
+		session = {
+			transport,
+			server,
+			lastSeen: Date.now(),
+			createdAt: Date.now(),
+			clientName: meta.clientName,
+			clientVersion: meta.clientVersion,
+			remoteAddress: meta.remoteAddress,
+			toolCalls: 0,
+			allowlisted: meta.allowlisted,
+		};
 		return session;
 	}
 
@@ -404,6 +492,8 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 			}
 			session.lastSeen = Date.now();
 			const body = req.method === "POST" ? await readBody(req, maxBody) : undefined;
+			// 统计工具调用，用于 admin 里识别异常频繁的客户端
+			if (isToolCall(body)) session.toolCalls += 1;
 			await session.transport.handleRequest(req, res, body);
 			return;
 		}
@@ -415,12 +505,123 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 		}
 
 		const body = await readBody(req, maxBody);
-		const session = await openSession();
+
+		/*
+		 * 白名单在建立会话时就判定，而不是每个请求都判。
+		 *
+		 * 理由：客户端名只在 initialize 里出现一次，后续请求没有它；
+		 * 若按"每请求校验"就得把名字暂存起来，反而把状态搞复杂。
+		 * 建立时拦一次即可——被拒的客户端拿不到 session id，
+		 * 后续请求自然进不来。
+		 */
+		const remoteAddress = normalizeRemote(req.socket.remoteAddress);
+		const client = extractClientInfo(body);
+		const allowed = isAllowlisted(client.name, remoteAddress);
+		if (!allowed) {
+			log(`白名单拒绝：${client.name || "未报名字"} @ ${remoteAddress}`);
+			sendRpcError(
+				res,
+				403,
+				-32001,
+				`客户端 ${client.name || remoteAddress} 不在白名单内。` +
+					"在本机执行 narrafork-mcp allow add 加入后重试。",
+			);
+			return;
+		}
+
+		const session = await openSession({
+			remoteAddress,
+			clientName: client.name,
+			clientVersion: client.version,
+			allowlisted: allowed,
+		});
 		await session.transport.handleRequest(req, res, body);
 
 		// 没能生成 session id 说明 initialize 失败，立刻回收
 		if (!session.transport.sessionId) discardSession(session);
 	}
+
+	/*
+	 * 管理通道：CLI 通过它操作运行中的服务。
+	 *
+	 * 为什么需要：apiKeys 与 sessions 都是本进程内存里的状态，CLI 是另一个
+	 * 进程，改配置文件对它没有影响。没有这条通道，「不重启轮换密钥」
+	 * 「踢出会话」都无法实现。
+	 */
+	let admin: { close: () => Promise<void> } | null = null;
+	if (opts.configDir) {
+		admin = startAdminServer({
+			configDir: opts.configDir,
+			token: resolveAdminToken(opts.configDir),
+			log,
+			handlers: {
+				listSessions: () =>
+					[...sessions].map(([sessionId, s]) => ({
+						sessionId,
+						clientName: s.clientName,
+						clientVersion: s.clientVersion,
+						remoteAddress: s.remoteAddress,
+						createdAt: s.createdAt,
+						lastSeen: s.lastSeen,
+						toolCalls: s.toolCalls,
+						allowlisted: s.allowlisted,
+					})),
+				kickSession: (sessionId) => {
+					const s = sessions.get(sessionId);
+					if (!s) return false;
+					sessions.delete(sessionId);
+					void s.transport.close().catch(() => {});
+					void s.server.close().catch(() => {});
+					log(`已踢出会话 ${sessionId}`);
+					return true;
+				},
+				rotateKey: async () => {
+					// 直接踢出全部会话：它们都是用旧密钥认证的，留着等于旧密钥仍有效
+					const ids = [...sessions.keys()];
+					for (const id of ids) {
+						const s = sessions.get(id);
+						sessions.delete(id);
+						if (s) {
+							void s.transport.close().catch(() => {});
+							void s.server.close().catch(() => {});
+						}
+					}
+					// 传的是密钥文件路径，不是配置目录：写成目录会被当成 rename 的目标
+					const next = await generateAndPersistKey(join(opts.configDir as string, "http-key.txt"));
+					apiKeys = [next];
+					log(`访问密钥已轮换，旧会话已全部断开（${ids.length} 个）`);
+					return next;
+				},
+				getAllowlist: allowlistSnapshot,
+				setAllowlistEnabled: (enabled) => {
+					allowlist.enabled = enabled;
+					log(enabled ? "白名单已启用：仅列表内客户端可连接" : "白名单已关闭：全部放行");
+				},
+				addAllowlistEntry: (entry) => {
+					allowlist.entries.add(entry);
+					log(`白名单新增：${entry}`);
+					return allowlistSnapshot();
+				},
+				removeAllowlistEntry: (entry) => {
+					allowlist.entries.delete(entry);
+					log(`白名单移除：${entry}`);
+					return allowlistSnapshot();
+				},
+				getStatus: () => ({
+					uptimeMs: Date.now() - startedAt,
+					sessionCount: sessions.size,
+					keyCount: apiKeys.length,
+					allowlist: allowlistSnapshot(),
+					endpoint: path,
+				}),
+			},
+		});
+	}
+
+	// 服务关闭时一并关掉管理通道并清 socket，避免留下指向死进程的文件
+	httpServer.on("close", () => {
+		void admin?.close();
+	});
 
 	return httpServer;
 }
