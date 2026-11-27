@@ -247,6 +247,8 @@ HTTP 模式参数：
   --api-key <k>        访问密钥，必填，可重复传多个
   --disable-tools <n>  额外禁用工具，可重复
   --cors <origin>      允许的来源，可重复；* 表示全部
+  --issuer <base>      OAuth 用：对外基地址，例如 https://your.tunnel.work
+                       （挂在隧道/反代后面时建议显式给，否则按请求头推断）
   --max-body <bytes>   请求体上限，默认 4MB
   --json-response      用 JSON 替代 SSE 返回
 
@@ -632,7 +634,7 @@ function doSet(key: string | undefined, value: string | undefined): number {
 	if (!key || value === undefined) {
 		console.error("用法：narrafork-mcp set <键> <值>");
 		console.error("可设置的键：baseUrl, allowWrite, allowFsWrite, allowShell, locale, timeoutMs");
-		console.error("            httpPort, httpHost, httpPath, httpApiKey");
+		console.error("            httpPort, httpHost, httpPath, httpApiKey, httpIssuer");
 		return 2;
 	}
 
@@ -746,6 +748,23 @@ function doSet(key: string | undefined, value: string | undefined): number {
 			console.log(`HTTP 端点路径已设置为 ${p}（重启服务后生效）`);
 			return 0;
 		}
+		case "httpIssuer": {
+			const v = value.trim().replace(/\/$/, "");
+			// 留空表示回到"按请求头推断"，允许用户清掉
+			if (v && !/^https?:\/\/[^/]+/.test(v)) {
+				console.error(
+					"httpIssuer 必须是完整基地址，例如 https://your.domain.example（不带末尾斜杠与路径）",
+				);
+				return 2;
+			}
+			saveConfig({ httpIssuer: v });
+			console.log(
+				v
+					? `OAuth 基地址已设为 ${v}（重启服务后生效）`
+					: "已清空 httpIssuer，改回按请求头推断（代理复杂时可能推错）",
+			);
+			return 0;
+		}
 		case "httpApiKey": {
 			const k = value.trim();
 			if (k.length < 16) {
@@ -761,7 +780,7 @@ function doSet(key: string | undefined, value: string | undefined): number {
 		default:
 			console.error(`不认识的键：${key}`);
 			console.error("可设置的键：baseUrl, allowWrite, allowFsWrite, allowShell, locale, timeoutMs");
-			console.error("            httpPort, httpHost, httpPath, httpApiKey");
+			console.error("            httpPort, httpHost, httpPath, httpApiKey, httpIssuer");
 			return 2;
 	}
 }
@@ -1130,6 +1149,7 @@ async function doServeHttp(fromStart = false): Promise<number> {
 		path: mcpPath,
 		apiKeys,
 		disabledTools,
+		issuer: flag("issuer") ?? (cfg.httpIssuer || undefined),
 		corsOrigins,
 		maxBodyBytes: Number.isFinite(maxBodyBytes) ? maxBodyBytes : 0,
 		enableJsonResponse,

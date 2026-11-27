@@ -9,6 +9,7 @@ import {
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Config } from "./config.ts";
 import { createMcpServer, enabledToolCount } from "./mcp.ts";
+import { buildWwwAuthenticate, createOAuthServer, isOAuthPath } from "./oauth.ts";
 import { buildProxyTarget, matchPreview, type PreviewEntry } from "./preview.ts";
 
 /**
@@ -87,6 +88,14 @@ export interface HttpServeOptions {
 	disabledTools?: readonly string[];
 	/** 工具暴露粒度：compact（8 个聚合，默认）或 full（全部精确工具） */
 	profile?: "compact" | "full";
+	/**
+	 * 对外可访问的基地址，例如 https://your.domain.example。
+	 *
+	 * OAuth 元数据里的所有 URL 都要是绝对地址，客户端据此发现授权服务器。
+	 * 省略时按请求头推断（见 resolveIssuer），但反向代理下推断容易出错，
+	 * 部署时应显式配置。
+	 */
+	issuer?: string;
 	/** 允许的 CORS 来源；空数组表示不加 CORS 头 */
 	corsOrigins: string[];
 	/** 单次请求体的最大字节数，默认 4MB */
@@ -196,6 +205,42 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 	}, 60 * 1000);
 	sweeper.unref();
 
+	/**
+	 * 推断对外基地址。
+	 *
+	 * 反向代理/隧道后面，req.headers.host 是代理转发来的原始 host，
+	 * x-forwarded-proto 才指示真实协议。没配置 issuer 时按这个推，
+	 * 但代理链复杂时可能推错——所以部署环境应当显式设置 issuer。
+	 */
+	function resolveIssuer(req: IncomingMessage): string {
+		if (opts.issuer) return opts.issuer.replace(/\/$/, "");
+		const host = String(req.headers.host ?? `localhost:${opts.port}`);
+		const protoHeader = req.headers["x-forwarded-proto"];
+		const proto = typeof protoHeader === "string" ? protoHeader.split(",")[0]?.trim() : undefined;
+		return `${proto || "http"}://${host}`;
+	}
+
+	/*
+	 * OAuth 授权服务器。
+	 *
+	 * ChatGPT 的 MCP 连接器只提供"无鉴权"与"OAuth"两个选项，没有填
+	 * 静态 Bearer 令牌的地方。无鉴权等于把能执行代码的端点公开，
+	 * 所以必须提供 OAuth。授权门禁复用现有 httpApiKey：新客户端要证明
+	 * "知道密钥"才能拿到令牌，安全等级与改造前持平。
+	 */
+	let oauth: ReturnType<typeof createOAuthServer> | null = null;
+	function getOAuth(req: IncomingMessage): ReturnType<typeof createOAuthServer> {
+		if (!oauth) {
+			oauth = createOAuthServer({
+				issuer: resolveIssuer(req),
+				mcpPath: path,
+				apiKeys,
+				log: (m) => log(m),
+			});
+		}
+		return oauth;
+	}
+
 	function applyCors(req: IncomingMessage, res: ServerResponse): void {
 		if (opts.corsOrigins.length === 0) return;
 		const origin = req.headers.origin;
@@ -276,6 +321,19 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 			return;
 		}
 
+		/*
+		 * OAuth 端点与元数据发现。
+		 *
+		 * 这些路径必须在 MCP 鉴权之前处理：客户端正是在"还没有令牌"时
+		 * 才来取元数据、走授权流程。放在鉴权后面会形成死循环。
+		 *
+		 * 它们自身的安全边界由授权端点的密钥门禁保证，不是无鉴权裸奔。
+		 */
+		if (isOAuthPath(url.pathname)) {
+			const handled = await getOAuth(req).handle(req, res, url);
+			if (handled) return;
+		}
+
 		// 预检请求在鉴权之前返回，否则浏览器侧会看到 401 而不是 CORS 失败
 		if (req.method === "OPTIONS") {
 			res.writeHead(204);
@@ -310,10 +368,19 @@ export function createHttpServer(opts: HttpServeOptions): Server {
 			return;
 		}
 
-		// 鉴权：无令牌不进入协议层
+		/*
+		 * 鉴权：无令牌不进入协议层。
+		 *
+		 * WWW-Authenticate 必须带 resource_metadata（RFC 9728 §5）——
+		 * 客户端收到 401 后据此去取元数据，才能自动发现授权服务器。
+		 * 只给 `Bearer realm=...` 的话，ChatGPT 会报"未能自动获取 OAuth 设置"。
+		 */
 		const presented = extractToken(req);
 		if (!presented || !apiKeys.some((k) => safeEqual(k, presented))) {
-			res.setHeader("www-authenticate", 'Bearer realm="narrafork-mcp"');
+			res.setHeader(
+				"www-authenticate",
+				buildWwwAuthenticate(resolveIssuer(req), path, "narrafork-mcp"),
+			);
 			sendRpcError(res, 401, -32001, "缺少或错误的访问令牌");
 			return;
 		}

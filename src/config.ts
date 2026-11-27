@@ -122,6 +122,14 @@ export interface Config {
 	 * 复制/备份/贴进 issue；单独文件才能收紧到 0600。
 	 */
 	httpKeyFile: string;
+	/**
+	 * 对外可访问的基地址，例如 https://your.domain.example。
+	 *
+	 * OAuth 元数据里的 URL 必须是绝对地址，客户端据此发现授权服务器。
+	 * 留空时按请求头（host + x-forwarded-proto）推断，代理链复杂时可能推错，
+	 * 因此挂在隧道/反代后面时应显式配置。
+	 */
+	httpIssuer: string;
 }
 
 const DEFAULTS: Config = {
@@ -138,6 +146,7 @@ const DEFAULTS: Config = {
 	httpHost: "127.0.0.1",
 	httpPath: "/mcp",
 	httpKeyFile: join(CONFIG_DIR, "http-key.txt"),
+	httpIssuer: "",
 };
 
 /** 极简 .env 解析：KEY=VALUE，支持引号与 # 注释，不做变量展开。 */
