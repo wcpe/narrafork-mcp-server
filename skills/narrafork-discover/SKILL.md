@@ -40,6 +40,30 @@ nf_help({topic:"grep"})            → 按关键词模糊匹配
 | 让它危险操作前先反思 | `nf_reflection({id, dangerReflection:"light"})` |
 | 还剩多少额度 | `nf_usage({action:"stats"})` |
 
+## 建会话时的三个选择题
+
+`nf_session({action:"create"})` 有三个参数直接影响结果，别一律留空：
+
+**权限模式（默认 `bypassPermissions`，通常别改）**
+
+| 模式 | 语义 |
+|---|---|
+| `bypassPermissions` | 危险操作交反思循环由模型自决。**无人值守会话的正确选择** |
+| `readOnly` | 只读。纯探索用 |
+| `dontAsk` | 需确认的直接拒绝。宁可失败也不越权 |
+| `acceptEdits` | 自动接受编辑，其它仍确认。**远程会话别用**，没人可点会卡死 |
+| `default` | 跟全局默认，远程时行为不确定 |
+
+`bypassPermissions` 不等于跳过检查：灾难性命令仍被拒，反思无法决策时默认取消。
+
+**模型** —— 机械动用轻量模型，架构/排查用强模型。`nf_env({action:"models"})` 查可用的。
+
+**思考强度** —— `none|low|medium|high|xhigh|max`。机械操作 `low` 更快，架构/疑难 `high`，
+`max` 只在确有极致要求时用（更慢更贵）。
+
+**要不要先规划** —— `startInPlanMode:"true"` 让会话先出方案。任务含糊或改动面大时值得，
+执行明确的活（跑测试、改名）则不必，规划会多花一轮。
+
 ## 几个容易踩的点
 
 **`nf_devices` 返回 `[]` 不代表出错。** 它列的是你另外注册的远程执行设备。这台机器用的是内置 `local` 执行器，不会出现在那个列表里——建会话照常工作。

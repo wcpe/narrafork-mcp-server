@@ -127,6 +127,78 @@ nf_reflection({id:"...", dangerReflection:"light"})   // 或 standard / strict
 **结构化解析（StructView 之类）无法通过 MCP 调用**：那是 NarraFork 内部的 agent 工具，
 没有对外 REST 端点。想用结构化方式看代码，就派给 NarraFork 会话，让它用自己的工具做。
 
+### 权限模式：默认「全部允许」，别乱改
+
+`nf_create` / `nf_dispatch` 建会话时**默认 `bypassPermissions`**。这是给无人值守会话的正确选择——
+外部客户端建出来的会话没人盯着，别的模式会让它卡死或失败。
+
+五种模式的区别，选错代价很大：
+
+| 模式 | 语义 | 什么时候用 |
+|---|---|---|
+| `bypassPermissions` | 危险操作路由给**危险反思循环**，由模型自己评估后决定继续/放弃 | **默认。远程/无人值守会话** |
+| `readOnly` | 只能读 | 纯探索：看代码、读日志、查配置 |
+| `dontAsk` | 需要确认的操作**直接拒绝** | 宁可失败也不越权时 |
+| `acceptEdits` | 自动接受编辑，其它仍要确认 | **远程会话千万别用**——没人可点，会一直挂着 |
+| `default` | 跟全局默认 | 远程时行为不确定，不建议 |
+
+**`bypassPermissions` 不等于「跳过所有检查」**，这点容易误解：
+
+- 灾难性命令（`rm -rf /` 之类）仍被**无条件拒绝**
+- 反思循环无法完成决策时，默认结果**取消**（fail-closed），不是放行
+- `deviceAccess` 天花板仍然独立生效
+
+所以它既不会卡住，也不是无差别放行。真要收紧就用 `readOnly`，别用 `acceptEdits`。
+
+```text
+nf_session({action:"create", title:"...", permissionMode:"readOnly"})   // 只探索
+nf_session({action:"set_permission", id:"...", permissionMode:"readOnly"})  // 中途收紧
+```
+
+传错值会被拦下并列出合法取值——拼错的值会让服务端走全局默认，那是最难排查的一种"成功"。
+
+### 模型与思考强度：自己判断，别一律用默认
+
+会话用哪个模型、开多强的思考，**直接影响速度与成本**。全都传默认是浪费，全都开最大更浪费。
+
+**按任务性质选模型**（`nf_env({action:"models"})` 查可用模型）：
+
+| 任务性质 | 模型选择 |
+|---|---|
+| 机械改动（改名、格式化、加日志） | 轻量/快模型 |
+| 常规开发、写测试、修 bug | 中等模型 |
+| 架构设计、疑难排查、大范围重构 | 最强的那个 |
+
+**按复杂度选思考强度**（`reasoningEffort`）：`none | low | medium | high | xhigh | max`
+
+```text
+机械操作    → low      更快，且结果通常一样
+常规任务    → medium   性价比最好
+分析/排查   → high     需要更充分的推理
+极致要求    → max      更慢更贵，只在确有必要时
+无需思考    → none     纯搬运
+```
+
+判据很简单：**这个活需要"想"吗？** 不需要就别开高。开高了不只是慢，还会让模型在
+简单任务上过度发散。
+
+```text
+nf_session({action:"create", title:"改个变量名", model:"<轻量模型>", reasoningEffort:"low"})
+nf_session({action:"create", title:"排查这个内存泄漏", model:"<强模型>", reasoningEffort:"high"})
+```
+
+### 要不要先规划
+
+`startInPlanMode: true` 让会话先出方案再动手。**不是所有任务都值得**——规划本身要多花一轮。
+
+| 情况 | 要不要规划 |
+|---|---|
+| 任务含糊、有多种做法 | 要。先看它打算怎么做，再决定放不放行 |
+| 改动面大（跨多文件、动结构） | 要。规划错了比执行错了便宜得多 |
+| 执行明确（跑测试、改名、加个字段） | 不要。多一轮纯属浪费 |
+
+配合 `bypassPermissions` 时注意：NarraFork 会强制宽松规划，避免计划模式把无人值守路径卡住。
+
 ## 并行派活：一次派完，不要循环
 
 这是本 skill 最重要的用法。
@@ -316,23 +388,28 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 ## 一页速查
 
 ```text
-看环境  nf_sysinfo()                                  → CPU/内存/磁盘/装了什么运行时
-派活    nf_dispatch({tasks:[...]})                    → 拿 dispatchId
+看环境  nf_env({action:"sysinfo"})                    → CPU/内存/磁盘/装了什么运行时
+建会话  nf_session({action:"create", title, model?, reasoningEffort?, permissionMode?})
+        默认 bypassPermissions；机械活 low，分析活 high；含糊任务加 startInPlanMode:"true"
+派活    nf_batch({action:"dispatch", tasks:[...]})    → 拿 dispatchId
 批量建   tasks 项给 title                            → 自动建会话
 复用会话 tasks 项给 id                               → 直接发消息
-短等    nf_collect({dispatchId, waitSeconds:120})     → 收进度
-快照    nf_collect({dispatchId})                      → 立即返回
-单条发  nf_send({id, message, queueMode?})
-答题    nf_questions → nf_answer                      → 答完自己继续
-找代码  nf_fs({action:"grep"|"glob", path, pattern})  → 本机搜，不耗会话
-改文件  nf_fs({action:"write"|"edit", ..., narratorId}) → 需 allowFsWrite
-反思    nf_reflection({id, dangerReflection:"light"})  → 只收 light/standard/strict
-要产出  nf_search / nf_watch / nf_git
-纠偏    nf_send({..., queueMode:"tool"|"turn"|"interrupt"})
-打断    nf_stop({id})
+短等    nf_batch({action:"collect", dispatchId, waitSeconds:120})
+快照    nf_batch({action:"collect", dispatchId})      → 立即返回
+单条发  nf_session({action:"send", id, message, queueMode?})
+答题    nf_monitor({action:"questions"}) → nf_monitor({action:"answer"})
+找代码  nf_files({action:"grep"|"glob", path, pattern})  → 本机搜，不耗会话
+改文件  nf_files({action:"write"|"edit", path, ...})     → 本机，不需会话
+跑命令  nf_shell({action:"exec", command, args})         → 需 allowShell
+反思    nf_session({action:"reflection", id, dangerReflection:"light"})
+收紧权限 nf_session({action:"set_permission", id, permissionMode:"readOnly"})
+要产出  nf_monitor({action:"search"|"watch"}) / nf_files({action:"git"})
+纠偏    nf_session({action:"send", ..., queueMode:"tool"|"turn"|"interrupt"})
+打断    nf_session({action:"stop", id})
 ```
 
-**记住三条：**
-1. 一次 `nf_dispatch` 派完，不要循环 `nf_send`
+**记住四条：**
+1. 一次 `nf_batch` 派完，不要循环 `send`
 2. 长任务别阻塞等待，派完去干自己的事
 3. 只拆活和验收，编码交给 NarraFork 的模型
+4. 模型与思考强度按任务选——全都用默认是浪费，全都开最大更浪费
