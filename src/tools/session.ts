@@ -144,6 +144,33 @@ export const defs: ToolDef[] = [
 		description: "让会话继续上一回合（POST /:id/continue），用于它停下来后没有新指令的场景。",
 		inputSchema: S({ id: { type: "string" }, message: { type: "string" } }, ["id"]),
 	},
+	{
+		name: "nf_archive",
+		description:
+			"归档会话（PATCH /:id/archive）或取消归档（PATCH /:id/unarchive）。\n" +
+			"\n" +
+			"归档不是删除：消息历史与文件快照都保留，nf_messages 仍能读，只是它不再出现在\n" +
+			"活跃列表里、也不再接收新消息。归档后再给它发消息会失败。\n" +
+			"\n" +
+			"会连带处理同组的 ask-in-passing 子代理（响应里的 archivedChildIds 就是被一起归档的），\n" +
+			"取消归档只恢复当初跟随它归档的那些。\n" +
+			"\n" +
+			"默认拒绝归档仍在跑的会话——归档后别的调用方 Send 会直接报错。确实要归档时传 force。",
+		inputSchema: S(
+			{
+				id: { type: "string" },
+				undo: {
+					type: "boolean",
+					description: "true=取消归档（恢复为 idle）；省略=false 即归档",
+				},
+				force: {
+					type: "boolean",
+					description: "true=即使会话仍在跑也归档（会打断它，且让它的调用方 Send 失败）",
+				},
+			},
+			["id"],
+		),
+	},
 ];
 
 export const handle: ToolHandler = async (name, args, ctx) => {
@@ -333,6 +360,49 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 					write: true,
 				}),
 			);
+		}
+		case "nf_archive": {
+			const id = str(args, "id");
+			const undo = args.undo === true;
+			const force = args.force === true;
+
+			/*
+			 * 归档前先看状态。
+			 *
+			 * 服务端不做这个检查——归档一个正在跑的会话会直接打断它，
+			 * 而且它的调用方之后 Send 会收到 "Target narrator is archived"，
+			 * 那个错误对调用方毫无解释力。所以在这里拦，给出可理解的说明。
+			 *
+			 * 取消归档不需要这层：把已归档的恢复成 idle 不打断任何东西。
+			 */
+			if (!undo && !force) {
+				const cur = (await call(cfg, { path: `/api/narrators/${id}` })) as Record<string, unknown>;
+				const status = typeof cur.status === "string" ? cur.status : "";
+				if (status === "working" || status === "waiting") {
+					return fail(
+						`会话当前是 ${status}，直接归档会打断它，并让正在等它的调用方 Send 失败。\n` +
+							"先 nf_stop 停掉再归档；确需强行归档就传 force: true。",
+					);
+				}
+			}
+
+			const res = await call(cfg, {
+				method: "PATCH",
+				path: `/api/narrators/${id}/${undo ? "unarchive" : "archive"}`,
+				write: true,
+			});
+			const body = (res ?? {}) as Record<string, unknown>;
+			const children = Array.isArray(body.archivedChildIds) ? body.archivedChildIds : [];
+			return ok({
+				ok: true,
+				id,
+				action: undo ? "unarchive" : "archive",
+				...(children.length > 0 ? { archivedChildIds: children, cascaded: children.length } : {}),
+				note: undo
+					? "已恢复为 idle。历史与文件都在，可以继续给它发消息。"
+					: "已归档。历史仍可读（nf_messages），但它不再接收新消息；用 undo: true 可恢复。" +
+						(children.length > 0 ? `连带归档了 ${children.length} 个子代理会话。` : ""),
+			});
 		}
 		default:
 			return null;

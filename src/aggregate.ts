@@ -71,7 +71,7 @@ export const AGGREGATES: AggregateDef[] = [
 			"会话与消息。action=create 建会话 | send 发任务 | say 发消息并等回复 | " +
 			"stop 打断 | continue 继续 | retry 重试 | get 查详情 | list 列会话 | " +
 			"set_model 换模型 | set_permission 换权限模式 | reflection 设危险反思级别 | " +
-			"fork 分叉 | fork_messages 按消息分叉。" +
+			"fork 分叉 | fork_messages 按消息分叉 | archive 归档/取消归档。" +
 			"建会话时可按任务自选模型与思考强度：机械改动用轻量模型 + low，" +
 			"架构/疑难排查用强模型 + high，确有极致要求才 max。" +
 			"权限模式默认 bypassPermissions（无人值守会话的正确选择）。" +
@@ -90,6 +90,7 @@ export const AGGREGATES: AggregateDef[] = [
 			reflection: { tool: "nf_reflection" },
 			fork: { tool: "nf_fork" },
 			fork_messages: { tool: "nf_fork_messages" },
+			archive: { tool: "nf_archive" },
 			plan_mode: { tool: "nf_intervene", action: "planMode" },
 			plan_enter: { tool: "nf_intervene", action: "planEnter" },
 			plan_exit: { tool: "nf_intervene", action: "planExit" },
@@ -146,6 +147,7 @@ export const AGGREGATES: AggregateDef[] = [
 			reflection: "必须显式给 dangerReflection，不接受 inherit/off",
 			create: "title 必填；建出来的会话危险反思自动为 light",
 			send: "id + message + queueMode 必填。queueMode 决定会话忙时何时插入，省略会报错",
+			archive: "归档不等于删除，历史仍可读；默认拒绝归档仍在跑的会话，确需强行传 force",
 			plan_enter: "进去后只允许写计划文件、不允许改源码——派复杂任务前的安全前置",
 			compact: "上下文快满时压缩，不必重建会话。compact_cancel 可中止进行中的压缩",
 			segment_compact: "只压指定几条消息，messageIds 必填",

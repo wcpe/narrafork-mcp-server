@@ -90,6 +90,7 @@ export const HELP_GROUPS: HelpGroup[] = [
 			"nf_stop",
 			"nf_continue",
 			"nf_retry",
+			"nf_archive",
 			"nf_set_model",
 			"nf_set_permission",
 			"nf_reflection",
