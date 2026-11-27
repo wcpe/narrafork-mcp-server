@@ -18,6 +18,7 @@ import {
 	typeText,
 } from "../gui.ts";
 import { buildHelp } from "../help.ts";
+import { collectInbox } from "../inbox.ts";
 import {
 	appendTo,
 	editFile,
@@ -841,6 +842,28 @@ export const defs: ToolDef[] = [
 		}),
 	},
 	{
+		name: "nf_inbox",
+		description:
+			"待处理事项汇总：一次看清我现在该做什么。" +
+			"聚合三类来源：① 会话的提问与权限确认（human-attention）② 卡住的会话" +
+			"（status=working 但 substatus 显示 turn_pause，即在等人而非真在跑）" +
+			"③ 报错与中断的会话。可选 includeUnread 把未读产出也列进来。" +
+			"结果按「阻塞优先、等待时长降序」排序，每项都带建议的下一步调用。" +
+			"开工前或闲着时调一次，比分别查会话列表和 question 接口省事。",
+		inputSchema: S({
+			includeUnread: {
+				type: "boolean",
+				description: "是否把「有未读产出」也算进来。默认 false——那不是待处理",
+			},
+			stuckAfterMs: {
+				type: "number",
+				description: "暂停多久算卡死，默认 120000（2 分钟）。太短会把正常思考误判为卡住",
+			},
+			limit: { type: "number", description: "每类最多取多少条，默认 100" },
+		}),
+		annotations: { readOnlyHint: true },
+	},
+	{
 		name: "nf_sysinfo",
 		description:
 			"探测本机环境：操作系统、CPU、内存、磁盘剩余、常用路径，以及 node/java/gradle/" +
@@ -1076,6 +1099,15 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 		}
 		case "nf_gui": {
 			return await handleGui(optStr(args, "action") ?? "status", args, cfg);
+		}
+		case "nf_inbox": {
+			return ok(
+				await collectInbox(cfg, {
+					includeUnread: args["includeUnread"] === true,
+					limit: optNum(args, "limit"),
+					stuckAfterMs: optNum(args, "stuckAfterMs"),
+				}),
+			);
 		}
 		case "nf_sysinfo": {
 			return ok(await collectSystemInfo());

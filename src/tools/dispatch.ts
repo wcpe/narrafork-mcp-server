@@ -1,5 +1,6 @@
 import { ApiError, call } from "../api.ts";
 import { DEFAULT_REFLECTION_LEVEL } from "../reflection.ts";
+import { DEFAULT_PERMISSION_MODE } from "../scheduling.ts";
 import type { NarratorRow } from "./shared.ts";
 import { TERMINAL_STATUS } from "./shared.ts";
 import { arr, fail, ok, optNum, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
@@ -127,8 +128,9 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 							// 任务级覆盖优先于批次默认
 							const model = typeof obj.model === "string" ? obj.model : defaultModel;
 							if (model) body.model = model;
+							// 任务级覆盖优先于批次默认；都没给则用无人值守的安全默认
 							const pm = typeof obj.permissionMode === "string" ? obj.permissionMode : permissionMode;
-							if (pm) body.permissionMode = pm;
+							body.permissionMode = pm ?? DEFAULT_PERMISSION_MODE;
 							const dev = typeof obj.deviceId === "string" ? obj.deviceId : deviceId;
 							if (dev) body.deviceId = dev;
 							// 与 nf_create 一致：新会话必须有显式反思级别，不能留成 inherit
