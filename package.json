@@ -17,7 +17,7 @@
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit",
-		"lint": "biome check",
+		"lint": "biome check --error-on-warnings",
 		"lint:fix": "biome check --write",
 		"test": "vitest run",
 		"test:watch": "vitest",
@@ -26,9 +26,12 @@
 		"build": "node scripts/build.mjs",
 		"serve": "node --disable-warning=ExperimentalWarning src/server.ts",
 		"cli": "node --disable-warning=ExperimentalWarning src/cli.ts",
-		"check": "pnpm run typecheck && pnpm run lint && pnpm run test",
+		"check": "pnpm run typecheck && pnpm run lint:strict && pnpm run test",
 		"prepack": "pnpm run build",
-		"prepublishOnly": "pnpm run check && pnpm run smoke"
+		"prepublishOnly": "pnpm run check && pnpm run smoke",
+		"lint:strict": "node scripts/check-style.mjs",
+		"lint:fix:strict": "node scripts/check-style.mjs --write",
+		"hooks:install": "git config core.hooksPath .githooks && echo \"已启用 .githooks（提交前自动检查格式与风格）\""
 	},
 	"keywords": [
 		"mcp",

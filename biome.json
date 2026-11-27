@@ -1,12 +1,22 @@
 {
-	"$schema": "https://biomejs.dev/schemas/2.3.4/schema.json",
+	"$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
 	"vcs": {
 		"enabled": true,
 		"clientKind": "git",
 		"useIgnoreFile": true
 	},
 	"files": {
-		"includes": ["src/**/*.ts", "scripts/**/*.mjs", "tests/**/*.ts", "*.json"]
+		"includes": [
+			"src/**/*.ts",
+			"tests/**/*.ts",
+			"scripts/**/*.mjs",
+			"*.json",
+			"!**/node_modules",
+			"!**/.tmp",
+			"!**/bin",
+			"!**/dist",
+			"!**/.narrafork"
+		]
 	},
 	"formatter": {
 		"enabled": true,
@@ -18,7 +28,7 @@
 	"linter": {
 		"enabled": true,
 		"rules": {
-			"recommended": true,
+			"preset": "recommended",
 			"complexity": {
 				"noExcessiveCognitiveComplexity": "off",
 				"useLiteralKeys": "off"

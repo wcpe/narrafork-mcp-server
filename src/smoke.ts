@@ -56,9 +56,7 @@ console.log("\n[1] 工具清单");
 	]) {
 		check(`有 ${need}`, names.has(need));
 	}
-	const noSchema = TOOL_DEFS.filter(
-		(t) => !t.inputSchema || t.inputSchema.type !== "object" || !t.description,
-	);
+	const noSchema = TOOL_DEFS.filter((t) => t.inputSchema?.type !== "object" || !t.description);
 	check(
 		"每个工具都有 description 与 object schema",
 		noSchema.length === 0,

@@ -47,14 +47,14 @@ const LEGACY_ROOT = (() => {
 function legacyConfigDirs(): string[] {
 	const dirs: string[] = [];
 	const xdg = process.env.XDG_CONFIG_HOME;
-	if (xdg && xdg.trim()) dirs.push(join(xdg.trim(), "narrafork-mcp"));
+	if (xdg?.trim()) dirs.push(join(xdg.trim(), "narrafork-mcp"));
 	dirs.push(join(homedir(), ".config", "narrafork-mcp"));
 	return dirs.filter((d) => d !== CONFIG_DIR);
 }
 
 function defaultConfigDir(): string {
 	const override = process.env[CONFIG_DIR_ENV];
-	if (override && override.trim()) return resolve(override.trim());
+	if (override?.trim()) return resolve(override.trim());
 	// 三个平台统一：主目录下的隐藏目录，不再区分 XDG
 	return join(process.env.USERPROFILE || homedir(), ".narrafork-mcp");
 }

@@ -1,0 +1,39 @@
+#!/bin/sh
+# 提交前门禁。
+#
+# 只检查「即将提交的暂存内容」，不检查整个工作区——否则改了一个文件却因为
+# 另一个未完成的文件而提交不了，会逼人用 --no-verify 绕过，门禁就形同虚设。
+#
+# 检查失败时给出可操作的下一步，而不是只说"失败"。
+
+set -e
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+# 暂存区里的 .ts 文件（含新增与修改，排除删除）
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(ts|mjs|json)$' || true)
+
+if [ -z "$STAGED" ]; then
+	exit 0
+fi
+
+BIOME="$ROOT/node_modules/.bin/biome"
+if [ ! -x "$BIOME" ]; then
+	echo "⚠ 未找到 biome，跳过风格检查（先运行 pnpm install）" >&2
+	exit 0
+fi
+
+# 对这些文件跑格式与风格检查；--error-on-warnings 让警告也算失败，
+# 否则"零警告"这条约定会慢慢失守。
+if ! echo "$STAGED" | xargs "$BIOME" check --error-on-warnings --no-errors-on-unmatched 2>/dev/null; then
+	echo "" >&2
+	echo "✗ 提交被拒绝：以下文件未通过格式/风格检查" >&2
+	echo "$STAGED" | sed 's/^/    /' >&2
+	echo "" >&2
+	echo "  自动修复：pnpm run lint:fix" >&2
+	echo "  仅检查：  pnpm run lint:strict" >&2
+	exit 1
+fi
+
+exit 0
