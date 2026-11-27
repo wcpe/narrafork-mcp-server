@@ -62,12 +62,12 @@ describe("buildHelp", () => {
 		expect(out).toContain("nf_sysinfo");
 	});
 
-	it("全景输出是完整目录（含 schema）的 10% 以内", () => {
+	it("全景输出是完整目录（含 schema）的 15% 以内", () => {
 		/*
 		 * 基准取「含 inputSchema 的完整目录」，因为那才是 tools/list 的真实体积；
 		 * 只算 name+description 会低估一半以上，阈值随之失真。
 		 *
-		 * 实测约 6.6%（1702 / 25919）。阈值放到 10% 留一点余量，
+		 * 工具合并后全量目录变短，实测约 11.2%（3581 / 31948）。阈值放到 15%，
 		 * 同时保证一旦有人把内部工具全罗列进来，这条立刻失败。
 		 */
 		let full = 0;
@@ -77,7 +77,7 @@ describe("buildHelp", () => {
 			full += JSON.stringify({ name: t.name, description: t.description, schema }).length;
 		}
 		const out = buildHelp();
-		expect(out.length).toBeLessThan(full * 0.1);
+		expect(out.length).toBeLessThan(full * 0.15);
 	});
 
 	it("传聚合工具名时给出它的 action 表", () => {

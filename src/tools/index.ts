@@ -1,11 +1,13 @@
 import { ApiError } from "../api.ts";
 import * as agent from "./agent.ts";
 import * as catalog from "./catalog.ts";
+import * as control from "./control.ts";
 import * as dispatch from "./dispatch.ts";
 import * as env from "./env.ts";
 import * as message from "./message.ts";
 import * as repo from "./repo.ts";
 import * as session from "./session.ts";
+import * as skill from "./skill.ts";
 import type { Args, ToolCtx, ToolDef, ToolHandler, ToolResult } from "./types.ts";
 import { fail } from "./types.ts";
 import * as workspace from "./workspace.ts";
@@ -24,6 +26,8 @@ const MODULES = [
 	session,
 	message,
 	agent,
+	control,
+	skill,
 	workspace,
 	repo,
 	dispatch,
@@ -72,6 +76,8 @@ const MODULE_NAMES: ReadonlyArray<readonly [string, (typeof MODULES)[number]]> =
 	["session", session],
 	["message", message],
 	["agent", agent],
+	["control", control],
+	["skill", skill],
 	["workspace", workspace],
 	["repo", repo],
 	["dispatch", dispatch],

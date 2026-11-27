@@ -73,6 +73,9 @@ export const HELP_GROUPS: HelpGroup[] = [
 			"nf_search_all",
 			"nf_tool_call",
 			"nf_subagents",
+			"nf_inbox",
+			"nf_queue",
+			"nf_bgtask",
 		],
 	},
 	{
@@ -82,7 +85,7 @@ export const HELP_GROUPS: HelpGroup[] = [
 	},
 	{
 		title: "干预",
-		purpose: "打断、重试、换模型、改权限、改反思级别",
+		purpose: "打断、重试、换模型、改权限、改反思级别、规划模式、压缩上下文、回滚、会话限制",
 		tools: [
 			"nf_stop",
 			"nf_continue",
@@ -92,6 +95,9 @@ export const HELP_GROUPS: HelpGroup[] = [
 			"nf_reflection",
 			"nf_set_subagent_model",
 			"nf_reasoning_effort",
+			"nf_intervene",
+			"nf_traits",
+			"nf_skill",
 		],
 	},
 	{
@@ -162,6 +168,11 @@ export const HELP_RECIPES: HelpRecipe[] = [
 		steps: "nf_search({id, query}) 在单个会话历史里搜；nf_search_all({query}) 跨会话搜",
 	},
 	{
+		intent: "我现在该做什么 / 有没有卡住的会话",
+		steps:
+			"nf_inbox() 一次看清：会话提问、权限确认、暂停等人、报错中断。按阻塞优先排序，每项带下一步",
+	},
+	{
 		intent: "它卡住不动了",
 		steps:
 			"nf_questions() 不传 id 列出全部待答项 → nf_question({questionId}) 看选项 → nf_answer 作答",
@@ -180,6 +191,13 @@ export const HELP_RECIPES: HelpRecipe[] = [
 		intent: "它做危险操作前有反思吗",
 		steps:
 			'nf_reflection({id, dangerReflection:"light"|"standard"|"strict"})。只能显式选级别，不接受 inherit/off',
+	},
+	{
+		intent: "不知道该用什么权限模式 / 模型 / 思考强度",
+		steps:
+			"权限模式默认 bypassPermissions（无人值守的正确选择）；只读探索用 readOnly；" +
+			"acceptEdits 在远程会话会卡死，别用。" +
+			"模型与思考强度按任务定：机械活 low + 轻量模型，架构/疑难排查 high + 强模型，max 只在确有极致要求时",
 	},
 	{
 		intent: "还剩多少额度",

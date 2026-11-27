@@ -269,7 +269,8 @@ describe("写工具的方法与路径", () => {
 	}[] = [
 		{
 			tool: "nf_send",
-			args: { id: "n1", message: "hi" },
+			// queueMode 现在是必填：省略会被拒，不会静默落到服务端默认 turn
+			args: { id: "n1", message: "hi", queueMode: "turn" },
 			method: "POST",
 			path: "/api/narrators/n1/messages",
 		},

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGGREGATES, resolveAggregate } from "../src/aggregate.ts";
+import { AGGREGATES, resolveAggregate, validateAggregates } from "../src/aggregate.ts";
 import { TOOL_DEFS } from "../src/tools/index.ts";
 
 /**
@@ -17,7 +17,7 @@ import { TOOL_DEFS } from "../src/tools/index.ts";
 
 describe("覆盖完整性", () => {
 	it("每个内部工具都至少被一个 action 覆盖", () => {
-		const covered = new Set(AGGREGATES.flatMap((a) => Object.values(a.actions)));
+		const covered = new Set(AGGREGATES.flatMap((a) => Object.values(a.actions).map((t) => t.tool)));
 		const missing = TOOL_DEFS.map((t) => t.name).filter((n) => !covered.has(n));
 		expect(missing).toEqual([]);
 	});
@@ -27,7 +27,7 @@ describe("覆盖完整性", () => {
 		const bogus: string[] = [];
 		for (const a of AGGREGATES) {
 			for (const [act, target] of Object.entries(a.actions)) {
-				if (!names.has(target)) bogus.push(`${a.name}.${act} → ${target}`);
+				if (!names.has(target.tool)) bogus.push(`${a.name}.${act} → ${target.tool}`);
 			}
 		}
 		expect(bogus).toEqual([]);
@@ -62,13 +62,12 @@ describe("resolveAggregate", () => {
 		expect(r?.args).toHaveProperty("tasks");
 	});
 
-	it("action2 还原成内层工具的 action", () => {
-		// nf_files 的 git 子操作：外层 action 已被占用，子操作用 action2
-		const r = resolveAggregate("nf_files", { action: "git", id: "n1", action2: "status" });
+	it("映射表里的子操作名被填入内层 action", () => {
+		// 单一词表：gitStatus 直接映射到 nf_git 的 status，不需要第二级参数
+		const r = resolveAggregate("nf_files", { action: "gitStatus", id: "n1" });
 		expect(r?.tool).toBe("nf_git");
 		expect(r?.args.action).toBe("status");
 		expect(r?.args.id).toBe("n1");
-		expect(r?.args).not.toHaveProperty("action2");
 	});
 
 	it("不认识的 action 返回 null", () => {
@@ -92,5 +91,62 @@ describe("多 action 指向同一内部工具", () => {
 			// 内层靠 action 区分，必须原样传下去
 			expect(r?.args.action).toBe(act);
 		}
+	});
+});
+
+describe("单一 action 词表", () => {
+	/*
+	 * 早先这里有个糟糕的设计：内层工具本身是 action 式时，要求调用方
+	 * 再传一个 action2。结果是 {action:"composition"} 这种最自然的写法
+	 * 反而不对，必须记两个参数名。
+	 *
+	 * 现在所有子操作都展平成同一个词表，调用方只需记住一个词。
+	 */
+	it("上下文构成直接是 contextComposition", () => {
+		const r = resolveAggregate("nf_ui", { action: "contextComposition", id: "n1" });
+		expect(r?.tool).toBe("nf_context");
+		expect(r?.args.action).toBe("composition");
+		expect(r?.args.id).toBe("n1");
+	});
+
+	it("工作目录白名单直接是 contextDirs", () => {
+		const r = resolveAggregate("nf_ui", { action: "contextDirs", id: "n1" });
+		expect(r?.tool).toBe("nf_context");
+		expect(r?.args.action).toBe("dirs");
+	});
+
+	it("参数里不该再出现 action2 这种第二级字段", () => {
+		const r = resolveAggregate("nf_ui", { action: "contextComposition", id: "n1" });
+		expect(r?.args).not.toHaveProperty("action2");
+	});
+
+	it("不需要内层 action 的映射不注入 action", () => {
+		// nf_create 自己不接受 action，注入会让它困惑
+		const r = resolveAggregate("nf_session", { action: "create", title: "t" });
+		expect(r?.args).not.toHaveProperty("action");
+	});
+
+	it("设置类子操作也展平", () => {
+		const r = resolveAggregate("nf_env", { action: "settingsProviders" });
+		expect(r?.tool).toBe("nf_settings");
+		expect(r?.args.action).toBe("providers");
+	});
+
+	it("知识库子操作展平", () => {
+		const r = resolveAggregate("nf_admin", { action: "knowledgeSearch", query: "x" });
+		expect(r?.tool).toBe("nf_knowledge");
+		expect(r?.args.action).toBe("search");
+		expect(r?.args.query).toBe("x");
+	});
+});
+
+describe("validateAggregates 自检", () => {
+	it("全部映射都合法：目标存在且子操作已登记", () => {
+		/*
+		 * 这条守的是最隐蔽的一类错误：内层是 action 式却没登记子操作名时，
+		 * 内层会收到一个没有 action 的调用、走它自己的默认分支——
+		 * 表现为"调用成功但结果不对"，比直接报错难查得多。
+		 */
+		expect(validateAggregates()).toEqual([]);
 	});
 });

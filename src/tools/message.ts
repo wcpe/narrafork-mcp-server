@@ -9,7 +9,7 @@ export const defs: ToolDef[] = [
 	{
 		name: "nf_send",
 		description:
-			"给会话发消息并触发回合（POST /api/narrators/:id/messages）。queueMode 决定它正在跑时怎么处理：interrupt=立刻打断当前回合改做这条；tool=等当前工具调用结束再插入；turn=等当前整轮结束再作为下一轮（不填=接口默认）。",
+			"给会话发消息并触发回合（POST /api/narrators/:id/messages）。\n\nqueueMode 必填，决定「会话正忙时这条消息什么时候被处理」：\n  turn      等当前整轮结束再作为下一轮。不打断，但长任务上可能等很久\n  tool      在下一个工具边界插入，已产出的文本与已完成调用都保留。适合中途补充信息\n  interrupt 停掉正在跑的工具立即介入。已有改动不回滚。方向错了要马上纠正时用\n\n区别只在「何时打断当前工作」，不是「发不发得出去」——三种都会送达。\n发完想知道排在第几，用 nf_monitor action=queue。",
 		inputSchema: S(
 			{
 				id: { type: "string" },
@@ -17,7 +17,9 @@ export const defs: ToolDef[] = [
 				locale: { type: "string", description: "en | zh-CN" },
 				queueMode: {
 					type: "string",
-					description: "interrupt（强制打断）| tool（工具边界插入）| turn（整轮结束后）。省略=接口默认",
+					description:
+						"必填。turn=等整轮结束 | tool=工具边界插入 | interrupt=立刻打断。" +
+						"省略会报错，因为默认 turn 会让消息在长任务上等很久。",
 				},
 				priority: { type: "boolean", description: "是否优先处理" },
 			},
@@ -88,12 +90,20 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 			const locale = optStr(args, "locale");
 			if (locale) body.locale = locale;
 			const queueMode = optStr(args, "queueMode");
-			if (queueMode) {
-				if (!["interrupt", "tool", "turn"].includes(queueMode)) {
-					return fail("queueMode 只能是 interrupt | tool | turn");
-				}
-				body.queueMode = queueMode;
+			if (!queueMode) {
+				// 不静默落到服务端默认 turn——那会让长任务上的消息等很久，
+				// 调用方却以为"已经发出去了"。强制显式选择。
+				return fail(
+					"queueMode 必填，必须显式选择发送方式：\n" +
+						"  turn      等当前整轮结束（不打断，但长任务上可能等很久）\n" +
+						"  tool      下一个工具边界插入（中途补充信息用）\n" +
+						"  interrupt 立刻打断当前工具（方向错了要马上纠正）",
+				);
 			}
+			if (!["interrupt", "tool", "turn"].includes(queueMode)) {
+				return fail("queueMode 只能是 interrupt | tool | turn");
+			}
+			body.queueMode = queueMode;
 			if (args.priority === true) body.priority = true;
 			const res = await call(cfg, {
 				method: "POST",
@@ -103,9 +113,10 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 			});
 			return ok({
 				accepted: true,
-				queueMode: queueMode ?? "(接口默认)",
+				queueMode,
 				note:
-					"已受理（202）。用 nf_status 看是否 waiting/working，nf_wait_idle 等它空闲，nf_search 捞输出。",
+					"已受理（202）。用 nf_status 看是否 waiting/working，nf_wait_idle 等它空闲，" +
+					"nf_monitor action=queue 看这条排在第几，nf_search 捞输出。",
 				result: res,
 			});
 		}

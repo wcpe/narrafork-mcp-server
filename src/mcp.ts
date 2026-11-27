@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { AGGREGATES, resolveAggregate } from "./aggregate.ts";
+import { AGGREGATES, describeActions, resolveAggregate } from "./aggregate.ts";
 import { type Config, resolveToken, tokenLifetime } from "./config.ts";
 import { callTool, TOOL_DEFS } from "./tools/index.ts";
 
@@ -171,7 +171,7 @@ export function createMcpServer(opts: CreateServerOptions): McpServer {
 						content: [
 							{
 								type: "text" as const,
-								text: `错误：不认识的 ${agg.name} action：${action}。可用：${Object.keys(agg.actions).join(" | ")}`,
+								text: `错误：不认识的 ${agg.name} action：${action}。\n可用：${describeActions(agg.name)}`,
 							},
 						],
 						isError: true,

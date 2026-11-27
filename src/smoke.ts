@@ -77,9 +77,26 @@ console.log("\n[2] 无令牌时必须明确报错，不能静默匿名请求");
 console.log("\n[3] 写操作默认被禁用");
 {
 	const ctx = { cfg: { ...baseCfg, token: "fake-token" } };
-	const r = await callTool("nf_send", { id: "x", message: "hi" }, ctx);
+	// queueMode 是必填参数，校验发生在发请求之前——所以这里要先给合法值，
+	// 才能测到「写开关」这一层的拒绝，而不是被参数校验挡在前面。
+	const r = await callTool("nf_send", { id: "x", message: "hi", queueMode: "turn" }, ctx);
 	check("nf_send 被拒绝", r.isError === true);
 	check("错误信息含 WRITE_DISABLED", (textOf(r) ?? "").includes("WRITE_DISABLED"), textOf(r));
+}
+
+console.log("\n[3b] queueMode 必填，省略时明确报错");
+{
+	const ctx = { cfg: { ...baseCfg, token: "fake-token" } };
+	const r = await callTool("nf_send", { id: "x", message: "hi" }, ctx);
+	const text = textOf(r) ?? "";
+	check("省略 queueMode 被拒", r.isError === true, text);
+	check(
+		"错误提示三种模式",
+		text.includes("turn") && text.includes("tool") && text.includes("interrupt"),
+		text,
+	);
+	// 关键：不能在参数不合法时先发出网络请求
+	check("没有落到 WRITE_DISABLED（说明更早就被拦了）", !text.includes("WRITE_DISABLED"), text);
 }
 
 console.log("\n[4] 只读操作在允许写关闭时仍可尝试（会走到网络层）");
