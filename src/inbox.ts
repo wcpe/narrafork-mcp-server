@@ -26,7 +26,15 @@ import type { Config } from "./config.ts";
  */
 
 /** 待处理事项的一类 */
-export type AttentionKind = "question" | "permission" | "outline" | "stuck" | "error" | "unread";
+export type AttentionKind =
+	| "question"
+	| "permission"
+	| "outline"
+	| "stuck"
+	| "error"
+	| "unread"
+	/** 通知中心里未读的活动：已发生但没人看过，不含仍悬而未决的请求 */
+	| "notification";
 
 export interface AttentionItem {
 	kind: AttentionKind;
@@ -119,6 +127,11 @@ interface NarratorRow {
 }
 
 /** 把待处理事项按"要不要处理"排序：阻塞的在前，然后按等待时长降序 */
+/** 安全取字符串：外部数据来源不同，字段可能是 undefined 或非字符串 */
+function asStr(v: unknown): string {
+	return typeof v === "string" ? v : "";
+}
+
 function rank(a: AttentionItem, b: AttentionItem): number {
 	if (a.blocking !== b.blocking) return a.blocking ? -1 : 1;
 	return (b.waitingMs ?? 0) - (a.waitingMs ?? 0);
@@ -132,7 +145,13 @@ function rank(a: AttentionItem, b: AttentionItem): number {
  */
 export async function collectInbox(
 	cfg: Config,
-	options: { includeUnread?: boolean; limit?: number; stuckAfterMs?: number } = {},
+	options: {
+		includeUnread?: boolean;
+		/** 是否把通知中心的未读项纳入（默认纳入）。设为 false 只看仍悬而未决的请求 */
+		includeNotifications?: boolean;
+		limit?: number;
+		stuckAfterMs?: number;
+	} = {},
 ): Promise<InboxResult> {
 	const items: AttentionItem[] = [];
 	const limit = Math.min(Math.max(options.limit ?? 100, 1), 200);
@@ -248,6 +267,64 @@ export async function collectInbox(
 				summary: "上一轮被中断",
 				next: "nf_session({action:'continue', id}) 继续，或 nf_session({action:'retry', id}) 重跑",
 			});
+		}
+	}
+
+	/*
+	 * ③ 通知中心未读。
+	 *
+	 * 这一步是必需的，不是锦上添花：`human-attention` 只列**当前仍悬而未决**
+	 * 的请求。一个权限确认如果已经过期、或已被别处处理，它就不再出现在那里，
+	 * 但通知中心里那条仍是未读的——agent 从没看见过它。
+	 *
+	 * 实测过的现象：通知中心 6 条未读 permission_request，human-attention 却是
+	 * 空数组，于是 nf_inbox 报"没有待处理事项"。用户的感觉就是"通知没提示到位"。
+	 */
+	if (options.includeNotifications !== false) {
+		try {
+			// 通知接口的 limit 上限是 50，超过会被服务端以 too_big 拒绝。
+			// 这里必须夹住——原先直接传 limit（默认 100）时请求必然失败，
+			// 又被 catch 吞成"没有通知"，成了最难查的那种静默失效。
+			const raw = (await call(cfg, {
+				path: "/api/notifications",
+				query: { limit: String(Math.min(limit, 50)) },
+			})) as unknown;
+			const rows = (Array.isArray(raw) ? raw : ((raw as { items?: unknown[] }).items ?? [])) as Record<
+				string,
+				unknown
+			>[];
+
+			for (const n of rows) {
+				// 已读的不重复计入；它已经被人看过了
+				if (typeof n.readAt === "string" && n.readAt) continue;
+				const kind = asStr(n.kind) || "notification";
+				const narratorId = asStr(n.narratorId);
+				// 与 human-attention 的重叠去重：同会话同类型已经记过就不再记
+				const duplicated = items.some(
+					(it) =>
+						it.narratorId === narratorId &&
+						((kind === "permission_request" && it.kind === "permission") ||
+							(kind === "chat_message" && it.kind === "unread")),
+				);
+				if (duplicated) continue;
+
+				const title = asStr(n.title);
+				items.push({
+					kind: "notification",
+					// permission_request 类没处理会一直悬着，按阻塞算
+					blocking: kind === "permission_request",
+					narratorId,
+					narratorTitle: title || null,
+					...(asStr(n.id) ? { attentionId: asStr(n.id) } : {}),
+					summary: `${kind === "permission_request" ? "权限请求" : kind === "chat_message" ? "会话产出了新消息" : kind}（未读通知）：${asStr(n.preview).slice(0, 200) || title}"`,
+					next:
+						kind === "permission_request"
+							? "nf_monitor({action:'inbox'}) 看不到时，用 nf_monitor({action:'questions'}) 或 nf_monitor({action:'messages', id}) 查它当时在等什么"
+							: "nf_monitor({action:'messages', id}) 读它的产出",
+				});
+			}
+		} catch {
+			// 通知中心失败不影响其它来源——收件箱仍然有用
 		}
 	}
 

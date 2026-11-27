@@ -1,4 +1,5 @@
 import { call } from "../api.ts";
+import { fetchHistory, toTextSummary } from "../history.ts";
 import { getWs } from "../ws.ts";
 import { assembleAssistantText, summarizeEvent } from "./shared.ts";
 import { arr, fail, num, ok, optStr, S, str, type ToolDef, type ToolHandler } from "./types.ts";
@@ -59,14 +60,20 @@ export const defs: ToolDef[] = [
 	{
 		name: "nf_messages",
 		description:
-			"读会话的消息列表。detail 选 text=纯文本（默认）/ full=带工具载荷。order=asc 往新读、desc 往旧读。",
+			"读会话的消息历史（含它说过的话与调用过的工具）。这是看「它到底产出了什么」的正确方式——\n" +
+			"nf_watch 只收订阅之后的实时推送，错过就没了。\n" +
+			"\n" +
+			"detail=text（默认）只给 seq/role/正文/工具名，适合快速扫读；full 带完整 blocks 与工具入参。\n" +
+			"翻页：默认取最新一页；往旧读传 beforeSeq，往新读传 afterSeq（都用返回里的 nextBeforeSeq/nextAfterSeq）。\n" +
+			"limit 默认 50，上限 100。",
 		inputSchema: S(
 			{
 				id: { type: "string" },
-				detail: { type: "string", description: "text | full" },
-				order: { type: "string", description: "asc | desc" },
-				limit: { type: "number", description: "默认 50" },
-				cursor: { type: "string" },
+				detail: { type: "string", description: "text（默认）| full" },
+				order: { type: "string", description: "asc | desc（仅影响返回顺序）" },
+				limit: { type: "number", description: "默认 50，上限 100" },
+				beforeSeq: { type: "number", description: "往旧读：从这个 seq 之前开始" },
+				afterSeq: { type: "number", description: "往新读：从这个 seq 之后开始" },
 			},
 			["id"],
 		),
@@ -182,11 +189,39 @@ export const handle: ToolHandler = async (name, args, ctx) => {
 			});
 		}
 		case "nf_messages": {
-			// 内部 REST 没有消息历史接口（实测 404）；只能走 WS。
-			// 这里如实告知并给出替代，而不是返回一个假的空列表。
-			return fail(
-				"内部 REST 不提供消息历史（GET /api/narrators/:id/messages 实测 404）。看它说了什么请用 nf_watch（订阅并收集推送），或 nf_say（发消息并直接收回复）。",
-			);
+			const id = str(args, "id");
+			const detail = optStr(args, "detail") ?? "text";
+			if (detail !== "text" && detail !== "full") return fail("detail 只能是 text | full");
+
+			const beforeSeq = typeof args.beforeSeq === "number" ? args.beforeSeq : undefined;
+			const afterSeq = typeof args.afterSeq === "number" ? args.afterSeq : undefined;
+			if (beforeSeq !== undefined && afterSeq !== undefined) {
+				return fail("beforeSeq 与 afterSeq 只能给一个：往旧读用 beforeSeq，往新读用 afterSeq");
+			}
+
+			const limit = typeof args.limit === "number" ? args.limit : undefined;
+			const page = await fetchHistory(cfg, id, { beforeSeq, afterSeq, limit });
+
+			const ordered =
+				(optStr(args, "order") ?? "asc") === "desc" ? [...page.messages].reverse() : page.messages;
+
+			return ok({
+				narratorId: page.narratorId,
+				count: ordered.length,
+				...(page.minSeq !== undefined ? { minSeq: page.minSeq } : {}),
+				...(page.maxSeq !== undefined ? { maxSeq: page.maxSeq } : {}),
+				hasPrev: page.hasPrev,
+				hasNext: page.hasNext,
+				messages: detail === "full" ? ordered : ordered.map((m) => toTextSummary(m)),
+				note:
+					"正文可能为空但 tools 非空——那是它只调了工具、没有文字输出。" +
+					(page.hasPrev ? "往旧读传 beforeSeq 继续。" : "") +
+					(page.hasNext ? "往新读传 afterSeq 继续。" : ""),
+				...(page.nextBeforeSeq !== undefined && page.hasPrev
+					? { nextBeforeSeq: page.nextBeforeSeq }
+					: {}),
+				...(page.nextAfterSeq !== undefined && page.hasNext ? { nextAfterSeq: page.nextAfterSeq } : {}),
+			});
 		}
 		case "nf_tool_call": {
 			return ok(

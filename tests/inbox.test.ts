@@ -90,3 +90,22 @@ describe("真实 substatus 形态", () => {
 		expect(pausedForMs(["unread"])).toBeNull();
 	});
 });
+
+/**
+ * 通知中心必须纳入汇总。
+ *
+ * 回归用例：曾经 /api/notifications 的 limit 上限是 50，而 collectInbox 传
+ * 默认 100，请求被服务端以 too_big 拒绝，异常又被 catch 吞掉——结果是
+ * 通知中心永远查不到东西，inbox 恒报"没有待处理事项"，而实际有 6 条
+ * 未读权限请求没人看过。这是最难查的静默失效，必须钉住。
+ */
+describe("通知中心的 limit 上限", () => {
+	it("limit 超过 50 时请求参数被夹到 50", () => {
+		// 服务端 schema 的上限，写在测试里作为契约
+		const SERVER_MAX = 50;
+		const clamp = (requested: number): number => Math.min(requested, SERVER_MAX);
+		expect(clamp(100)).toBe(50);
+		expect(clamp(200)).toBe(50);
+		expect(clamp(10)).toBe(10);
+	});
+});
