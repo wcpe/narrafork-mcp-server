@@ -10,7 +10,9 @@ export const defs: ToolDef[] = [
 	{
 		name: "nf_send",
 		description:
-			"给会话发消息并触发回合（POST /api/narrators/:id/messages）。\n\nqueueMode 必填，决定「会话正忙时这条消息什么时候被处理」：\n  turn      等当前整轮结束再作为下一轮。不打断，但长任务上可能等很久\n  tool      在下一个工具边界插入，已产出的文本与已完成调用都保留。适合中途补充信息\n  interrupt 停掉正在跑的工具立即介入。已有改动不回滚。方向错了要马上纠正时用\n\n区别只在「何时打断当前工作」，不是「发不发得出去」——三种都会送达。\n发完想知道排在第几，用 nf_monitor action=queue。",
+			"给会话发消息并触发回合（POST /api/narrators/:id/messages）。\n\nqueueMode 必填，决定「会话正忙时这条消息什么时候被处理」：\n  turn      等当前整轮结束再作为下一轮。不打断，但长任务上可能等很久\n  tool      在下一个工具边界插入，已产出的文本与已完成调用都保留。适合中途补充信息\n  interrupt 停掉正在跑的工具立即介入。已有改动不回滚。方向错了要马上纠正时用\n\n区别只在「何时打断当前工作」，不是「发不发得出去」——三种都会送达。\n发完想知道排在第几，用 nf_monitor action=queue。\n\n" +
+			"**这个工具不能用来回答会话的提问**。会话停在提问或权限确认上时，发消息只会进队列、\n" +
+			"阻塞依旧；那种情况要用 nf_monitor action=questions 拿到题目，再 action=answer 作答。",
 		inputSchema: S(
 			{
 				id: { type: "string" },
