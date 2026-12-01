@@ -33,11 +33,15 @@ description: 把 NarraFork 当执行层，用 nf_* 工具派活、并行调度�
 `nf_set_model`（换模型）· `nf_set_permission`（换权限模式）· `nf_status`（当前任务与面板状态）
 
 **单条发任务与取结果**
-`nf_send`（发消息触发一轮，支持 queueMode，立刻返回）· `nf_wait_idle`（等它空闲）· `nf_watch`（订阅一段时间收推送）
-`nf_search`（在它的历史里全文搜索）· `nf_tool_call`（看某次工具调用详情）
+`nf_send`（发消息触发一轮，queueMode 必填，立刻返回）· `nf_wait_idle`（等它空闲）· `nf_watch`（订阅一段时间收推送）
+`nf_monitor({action:"messages"})`（读它的消息历史——**取产出的首选**）· `nf_search`（在历史里全文搜索）· `nf_tool_call`（看某次工具调用详情）
 
 **它卡在提问时（对应界面上的「等待中」）**
-`nf_questions`（列出待答问题）· `nf_question`（看选项）· `nf_answer`（作答让它继续）· `nf_question_dismiss`（关掉/忽略）
+`nf_monitor({action:"questions"})`（列出待答项，**题目与选项已内联**）· `nf_monitor({action:"answer"})`（作答让它继续）· `nf_question_dismiss`（关掉/忽略）
+`nf_question`（仅当项上没有 `questions` 字段时补查详情）
+
+**收尾**
+`nf_session({action:"archive"})`（归档，不删数据）· 加 `undo:true` 恢复 · `status:"archived"` 列出已归档
 
 **状态映射**
 `nf_state`（一次看清它在跑、在等你、还是闲下来了）
@@ -245,18 +249,38 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 
 返回每项的 `status` / `waitingForHuman` / `openQuestionCount`，外加 `done` / `stillRunning` / `waitingForHuman` 汇总。
 
+> **`nf_collect` 只给状态，不给产出。** 想知道它说了什么，用 `nf_monitor({action:"messages"})`。
+> 有 `waitingForHuman` 的项要立刻处理（`nf_monitor({action:"questions"})` 拿到题目再 `answer`），否则它一直停着。
+
 > `dispatchId` 只存在 MCP 进程内存里，6 小时后或进程重启即失效。真要跨重启追溯，会话本身在 NarraFork 里是持久化的，用 `nf_list` 找。
 
 ## 发消息的三种模式（重要）
 
-`nf_send` 的 `queueMode` 决定它正在跑时怎么处理这条消息：
+`nf_send` 的 `queueMode` **必填**，它决定会话正在跑时怎么处理这条消息：
 
 | queueMode | 行为 | 什么时候用 |
 |---|---|---|
 | `interrupt` | 立刻打断当前回合，改做这条 | 发现跑偏，要马上刹车 |
 | `tool` | 等当前工具调用结束再插入 | 让它做完手上这一步就转向 |
 | `turn` | 等当前整轮结束，作为下一轮 | 补充信息，不打断节奏 |
-| 省略 | 接口默认 | 常规派活 |
+| 省略 | **报错**，不会静默落到默认值 | —— |
+
+三者区别只在「何时打断当前工作」，不存在"发不出去"的情况。发完想知道排在第几，用 `nf_monitor({action:"queue"})`。
+
+### 发消息**不能**回答它的提问
+
+会话停在提问或权限确认上时，`nf_send` 只会把文本排进队列，阻塞纹丝不动。表现是"消息一条条发出去，它还是卡着"。
+
+那种情况必须作答：
+
+```
+nf_monitor({action:"questions"})        → 待答项直接带 questions（题目与选项都在项上）
+nf_monitor({action:"answer", questionId, answers})
+```
+
+`answers` 的格式是 `{题目 header: 选中选项的 header}`，两边都用 header 原文，不是序号。
+
+**服务端对不上时会静默降级**——值写错或缺了就默认选第一个选项，键写错就当自由文本。所以作答前务必核对 header 原文（含空格）。MCP 侧会在提交前校验并拒绝，但别依赖它兜底。
 
 ## 四条硬规则
 
@@ -268,8 +292,8 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 第一轮：nf_dispatch → 立刻返回，不要接 wait
 第二轮：自己干活（读文件/审 diff/写验收结论）
 第三轮：nf_collect → 一次看全部进度
-        - waitingForHuman 的：nf_questions → nf_answer
-        - 已结束的：nf_search 捞输出
+        - 项上有 questions 的：nf_monitor({action:"answer"})
+        - 已结束的：nf_monitor({action:"messages"}) 捞输出
         - 还在跑的：跳过，继续做自己的事
 第四轮：判定 → 派修正任务或收工
 ```
@@ -292,35 +316,42 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 
 `nf_state` 返回的 `status` 有四种：`idle` / `working` / `waiting` / `archived`。
 
-出现 `waiting` 且 `waitingForHuman: true` 时，**它是在等你，不是在跑**：
+出现 `waiting` 时，**它很可能是在等你，不是在跑**：
 
 ```
-1. nf_questions({id})            → 看它问了什么
-2. nf_question({id, questionId}) → 如果摘要不够，看选项
-3. nf_answer({id, questionId, answers: {"<键>": "<答案>"}})
-   或 nf_question_dismiss({id, questionId, action:"dismiss"})
-4. 答完它自己继续，不用再 nf_send
+1. nf_monitor({action:"questions"})
+   → 待答项会直接带 questions 字段：题目 header、问句、选项 header 都在项上
+2. nf_monitor({action:"answer", questionId, answers: {"<题目header>": "<选项header>"}})
+   → 答完它自己往下走
 ```
 
-**不要**在 `waiting` 时用 `nf_send` 重复发任务——那会让它同时面对两套指令。先答问题。
+**不用先调 `nf_question` 看详情**——`questions` 已经内联在列表项里了。只有当某项没有 `questions` 字段时，才需要 `nf_question` 补查。
+
+**不要**在 `waiting` 时用 `nf_send` 重复发任务——那会让它同时面对两套指令，且消息只会排队。先答问题。
 
 | 返回 | 含义 | 你该做什么 |
 |---|---|---|
 | `working` | 在跑 | 去做自己的事，别等 |
-| `waiting` + 有 openQuestion | 在等你回答 | `nf_questions` → `nf_answer` |
-| `waiting` + 无问题 | 在等外部动作（工具/子代理/权限） | 看 `panelState`，必要时 `nf_send` 催或 `nf_stop` 断 |
-| `idle` | 这一轮结束了 | `nf_search` 捞输出，判定 |
+| `waiting` + 项上有 `questions` | 在等你回答 | `nf_monitor({action:"answer", ...})` |
+| `waiting` + 无 `questions` | 在等外部动作（工具/子代理/权限） | 看 `panelState`，必要时 `nf_send` 催或 `nf_stop` 断 |
+| `idle` | 这一轮结束了 | `nf_monitor({action:"messages"})` 捞输出，判定 |
 
 ### 4. 验收靠证据，不靠它的自述
 
-它说「完成」不算数。`nf_collect` 只给状态，不给产出。真正的产出要用这些拿：
+它说「完成」不算数。真正的产出用这些拿：
 
 | 想要什么 | 用什么 |
 |---|---|
-| 它会话里说了什么 | `nf_search` 或 `nf_watch` |
-| 某次工具调用详情 | `nf_tool_call` |
-| git 提交是否真存在 | `nf_git`（status / log / diff） |
-| 运行输出 | 让它把日志写文件后 `nf_fs` 读回来，或 `nf_search` 找 |
+| **它到底说了什么** | `nf_monitor({action:"messages", id})` ← 首选 |
+| 某次工具调用详情 | `nf_monitor({action:"tool_call", ...})` |
+| git 提交是否真存在 | `nf_fs` / `nf_git`（status / log / diff） |
+| 运行输出 | 让它把日志写文件后用 `nf_files` 读回，或 `nf_monitor({action:"messages"})` |
+
+`nf_messages` 的几个要点：
+
+- 默认取最新一页，`limit` 上限 100。往旧翻传 `beforeSeq`、往新翻传 `afterSeq`，用返回里的 `nextBeforeSeq` / `nextAfterSeq`
+- 一条消息**正文可能为空但 `tools` 非空**——那是它只调了工具、没写文字。这不是数据缺失
+- `detail:"full"` 才带完整 blocks 与工具入参；默认 `text` 只给 seq/role/正文/工具名
 
 核对这些：
 
@@ -350,18 +381,39 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 彻底不行：nf_stop({id}) 然后重新派一条干净的指令
 ```
 
+## 收尾与归档
+
+会话跑完不需要了，**归档掉**，别留着让列表变长：
+
+```
+nf_session({action:"archive", id})                 归档
+nf_session({action:"archive", id, undo:true})      取消归档
+nf_session({action:"archive", id, force:true})     它还在跑也强行归档
+```
+
+几个必须知道的点：
+
+- **归档不是删除**。消息历史、文件快照都保留，`nf_monitor({action:"messages"})` 仍能读。它只是从活跃列表消失、不再接收新消息
+- 归档后再给它发消息会失败
+- 默认**拒绝归档仍在跑的会话**——那会打断它，并让正在等它的调用方 `Send` 直接报错。要先 `nf_stop` 再归档，或显式传 `force`
+- 归档会**连带**同组的 ask-in-passing 子代理，返回里的 `archivedChildIds` 就是被一起归档的
+- 想看已归档的：`nf_session({action:"list", status:"archived"})`
+
+**删除会话必须先归档**，服务端硬性要求。所以清理顺序是：归档 → 删。
+
 ## 已知坑（照做能省时间）
 
 | 现象 | 原因与做法 |
 |---|---|
+| 一直发消息但会话卡着不动 | 它在等你**作答**，不是等你催。用 `nf_monitor({action:"questions"})` 看题目，再 `{action:"answer"}`。`nf_send` 只会排队 |
 | `nf_say` 报 `-32001 Request timed out` | 它内部同步等回复，长任务会超过 MCP 请求超时。**长任务一律用 `nf_send` / `nf_dispatch`**，后面用 `nf_collect` / `nf_state` 收 |
-| 会话一直显示「等待中」，但你没收到问题 | 用 `nf_state` 看 `openQuestionCount`；有就是等你答，无就是等外部动作（看 `panelState`） |
-| `nf_subagents` 返回 0，但会话说派了子代理 | NarraFork 的 `Agent` 工具是**同步内联**执行，不落独立会话行。要确认结果用 `nf_search` 或 `nf_watch` |
-| `nf_fork` 报 `forkMessageId or forkMessageUuid is required` | 必须指定分叉点。先用 `nf_search` 找到某条消息的 id |
+| 会话一直显示「等待中」，但你没收到问题 | 用 `nf_monitor({action:"questions"})`；项上有 `questions` 就是等你答，没有就是等外部动作（看 `panelState`） |
+| `nf_subagents` 返回 0，但会话说派了子代理 | NarraFork 的 `Agent` 工具是**同步内联**执行，不落独立会话行。要确认结果用 `nf_monitor({action:"messages"})` 或 `nf_monitor({action:"watch"})` |
+| `nf_fork` 报 `forkMessageId or forkMessageUuid is required` | 必须指定分叉点。先用 `nf_monitor({action:"messages"})` 找到某条消息的 id |
 | `nf_list` 没有 workspaceId 参数 | NarraFork 接口本身不支持。要看某工作区有哪些会话，用 `nf_workspace_get({id})` 读 panels |
 | `nf_git` 报 `GIT_WORKSPACE_UNAVAILABLE` | 该会话的工作目录不是 Git 仓库。换一个在 Git 仓库里的会话 |
 | `nf_outline` 报 404 | 该部署没有挂载 outline 模块。不要反复重试 |
-| 消息历史读不到 | 内部 REST 没有 `GET /:id/messages`。只能 `nf_search` 或 `nf_watch` |
+| 消息历史读不到 | 用 `nf_monitor({action:"messages", id})`——它走 `pretext-document` 分页接口。正文在 `blocks` 里，`contentText` 常为 null，只读它会是空白。翻页传 `beforeSeq` / `afterSeq` |
 | 所有工具都报 `UNAUTHORIZED` | NarraFork 令牌过期。在跑 NarraFork 的机器上重新 `login` |
 | `nf_collect` 报没有 dispatchId | 只存进程内存，6 小时或重启即失效。用 `nf_list` 找会话，或重新派 |
 | 连不上 / 连接超时 | 检查 MCP 端点与鉴权，见下节 |
@@ -396,16 +448,18 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 复用会话 tasks 项给 id                               → 直接发消息
 短等    nf_batch({action:"collect", dispatchId, waitSeconds:120})
 快照    nf_batch({action:"collect", dispatchId})      → 立即返回
-单条发  nf_session({action:"send", id, message, queueMode?})
-答题    nf_monitor({action:"questions"}) → nf_monitor({action:"answer"})
+单条发  nf_session({action:"send", id, message, queueMode})   queueMode 必填
+答题    nf_monitor({action:"questions"}) → 项上带 questions → nf_monitor({action:"answer"})
 找代码  nf_files({action:"grep"|"glob", path, pattern})  → 本机搜，不耗会话
 改文件  nf_files({action:"write"|"edit", path, ...})     → 本机，不需会话
 跑命令  nf_shell({action:"exec", command, args})         → 需 allowShell
 反思    nf_session({action:"reflection", id, dangerReflection:"light"})
 收紧权限 nf_session({action:"set_permission", id, permissionMode:"readOnly"})
-要产出  nf_monitor({action:"search"|"watch"}) / nf_files({action:"git"})
+要产出  nf_monitor({action:"messages", id})              ← 首选，能翻页
+辅助    nf_monitor({action:"search"|"watch"}) / nf_files({action:"git"})
 纠偏    nf_session({action:"send", ..., queueMode:"tool"|"turn"|"interrupt"})
 打断    nf_session({action:"stop", id})
+归档    nf_session({action:"archive", id})               undo:true 恢复
 ```
 
 **记住四条：**
@@ -413,3 +467,5 @@ nf_collect({ dispatchId: "d1x2y3abc", waitSeconds: 120 }) → 就地等最多 2 
 2. 长任务别阻塞等待，派完去干自己的事
 3. 只拆活和验收，编码交给 NarraFork 的模型
 4. 模型与思考强度按任务选——全都用默认是浪费，全都开最大更浪费
+
+**最容易错的一件：** 它卡住不动时，先看是不是在等你作答。往 `nf_send` 里塞消息解不开任何阻塞。
